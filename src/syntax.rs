@@ -44,6 +44,7 @@ pub enum Pat {
 
 pub enum Expr {
     Num(u64),
+    BigNum(String), // literal maior que u64
     Bool(bool),
     Nil,
     Cons(Box<Expr>, Box<Expr>),
@@ -492,7 +493,7 @@ impl Parser {
                 self.stop_col = saved;
                 Ok(result)
             }
-            Tok::Big(_) => Err(format!("{}: número grande demais", here)),
+            Tok::Big(d) => Ok(Expr::BigNum(d)),
             Tok::Eof => Err(format!("{}: fim de arquivo inesperado", here)),
         }
     }

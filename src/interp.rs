@@ -1,5 +1,6 @@
 // O interpretador de `lll run` (o equivalente do `lean --run`): compila a AST para uma IR com slots e a executa.
 
+use crate::nat::Nat;
 use crate::syntax::*;
 use std::rc::Rc;
 
@@ -9,7 +10,7 @@ const NONE: usize = usize::MAX;
 
 #[derive(Clone)]
 enum Value {
-    Nat(u64),
+    Nat(Nat),
     Bool(bool),
     Nil,
     Cons(Rc<Cell>),
@@ -27,7 +28,7 @@ fn val_eq(a: &Value, b: &Value) -> bool {
     let mut y = b;
     loop {
         match (x, y) {
-            (Value::Nat(p), Value::Nat(q)) => return *p == *q,
+            (Value::Nat(p), Value::Nat(q)) => return p.eq(q),
             (Value::Bool(p), Value::Bool(q)) => return *p == *q,
             (Value::Nil, Value::Nil) => return true,
             (Value::Cons(c), Value::Cons(d)) => {
@@ -44,7 +45,7 @@ fn val_eq(a: &Value, b: &Value) -> bool {
 
 fn show(v: &Value) -> String {
     match v {
-        Value::Nat(n) => format!("{}", n),
+        Value::Nat(n) => n.to_decimal(),
         Value::Bool(b) => {
             if *b {
                 "true".to_string()
@@ -79,10 +80,6 @@ fn as_bool(v: &Value) -> Result<bool, String> {
     }
 }
 
-fn overflow() -> String {
-    "Nat passou de 2^64 (esta versão usa u64)".to_string()
-}
-
 fn arith(op: Op, x: &Value, y: &Value) -> Result<Value, String> {
     if op == Op::Eq {
         return Ok(Value::Bool(val_eq(x, y)));
@@ -91,25 +88,19 @@ fn arith(op: Op, x: &Value, y: &Value) -> Result<Value, String> {
         return Ok(Value::Bool(!val_eq(x, y)));
     }
     let (a, b) = match (x, y) {
-        (Value::Nat(a), Value::Nat(b)) => (*a, *b),
+        (Value::Nat(a), Value::Nat(b)) => (a, b),
         _ => return Err("aritmética em algo que não é Nat".to_string()),
     };
     match op {
-        Op::Add => match a.checked_add(b) {
-            Some(r) => Ok(Value::Nat(r)),
-            None => Err(overflow()),
-        },
-        Op::Sub => Ok(Value::Nat(if a > b { a - b } else { 0 })),
-        Op::Mul => match a.checked_mul(b) {
-            Some(r) => Ok(Value::Nat(r)),
-            None => Err(overflow()),
-        },
-        Op::Div => Ok(Value::Nat(if b == 0 { 0 } else { a / b })),
-        Op::Mod => Ok(Value::Nat(if b == 0 { a } else { a % b })),
-        Op::Le => Ok(Value::Bool(a <= b)),
-        Op::Lt => Ok(Value::Bool(a < b)),
-        Op::Ge => Ok(Value::Bool(a >= b)),
-        Op::Gt => Ok(Value::Bool(a > b)),
+        Op::Add => Ok(Value::Nat(a.add(b))),
+        Op::Sub => Ok(Value::Nat(a.sub(b))),
+        Op::Mul => Ok(Value::Nat(a.mul(b))),
+        Op::Div => Ok(Value::Nat(a.div(b))),
+        Op::Mod => Ok(Value::Nat(a.rem(b))),
+        Op::Le => Ok(Value::Bool(a.le(b))),
+        Op::Lt => Ok(Value::Bool(!b.le(a))),
+        Op::Ge => Ok(Value::Bool(b.le(a))),
+        Op::Gt => Ok(Value::Bool(!a.le(b))),
         _ => Err("operador inesperado".to_string()),
     }
 }
@@ -117,7 +108,7 @@ fn arith(op: Op, x: &Value, y: &Value) -> Result<Value, String> {
 // ------------------------------------------------------------------------- compilação para IR
 
 enum Ir {
-    Nat(u64),
+    Nat(Nat),
     Bool(bool),
     Nil,
     Local(usize),
@@ -194,7 +185,8 @@ impl<'a> Compiler<'a> {
 
     fn expr(&mut self, e: &Expr) -> Result<Ir, String> {
         match e {
-            Expr::Num(n) => Ok(Ir::Nat(*n)),
+            Expr::Num(n) => Ok(Ir::Nat(Nat::Small(*n))),
+            Expr::BigNum(d) => Ok(Ir::Nat(Nat::from_decimal(d.as_str()))),
             Expr::Bool(b) => Ok(Ir::Bool(*b)),
             Expr::Nil => Ok(Ir::Nil),
             Expr::Cons(h, t) => Ok(Ir::Cons(self.boxed(h)?, self.boxed(t)?)),
@@ -294,16 +286,17 @@ impl<'a> Vm<'a> {
                 true
             }
             IrPat::Nat(k) => match v {
-                Value::Nat(x) => *x == *k,
+                Value::Nat(x) => x.eq(&Nat::Small(*k)),
                 _ => false,
             },
             IrPat::Succ(s, k) => match v {
                 Value::Nat(x) => {
-                    if *x < *k {
+                    let k = Nat::Small(*k);
+                    if !k.le(x) {
                         return false;
                     }
                     if *s != NONE {
-                        self.stack[base + *s] = Value::Nat(*x - *k);
+                        self.stack[base + *s] = Value::Nat(x.sub(&k));
                     }
                     true
                 }
@@ -326,7 +319,7 @@ impl<'a> Vm<'a> {
 
     fn run(&mut self, ir: &'a Ir, base: usize) -> Result<Value, String> {
         match ir {
-            Ir::Nat(n) => Ok(Value::Nat(*n)),
+            Ir::Nat(n) => Ok(Value::Nat(n.clone())),
             Ir::Bool(b) => Ok(Value::Bool(*b)),
             Ir::Nil => Ok(Value::Nil),
             Ir::Local(s) => Ok(self.stack[base + *s].clone()),

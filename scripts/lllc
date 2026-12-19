@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# lllc: compila o C gerado por `lll c` num executável (o papel do `leanc`).
+# Com o toolchain do Lean instalado (elan), usa o mesmo clang, o mesmo sysroot (glibc e libgmp.a do Lean) e as mesmas
+# flags de geração de código que o `leanc`, para a comparação medir o mesmo compilador de C. Só não liga as
+# bibliotecas do Lean (libLean, libInit...), que o código do lll não usa. Sem o Lean, usa o `cc` do sistema.
+# Uso: lllc ENTRADA.c -o SAIDA [flags extras]
+set -euo pipefail
+here="$(cd "$(dirname "$0")/.." && pwd)"
+flags=(-O3 -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden
+       -I "$here/runtime")
+t=""
+for d in "$HOME"/.elan/toolchains/*/; do [ -x "$d/bin/clang" ] && [ -f "$d/lib/libgmp.a" ] && t=${d%/}; done
+if [ -n "${LLL_CC:-}" ] || [ -z "$t" ]; then
+  libs=()
+  for d in /opt/homebrew /usr/local; do [ -d "$d/lib" ] && libs+=(-L "$d/lib"); done
+  exec "${LLL_CC:-cc}" "${flags[@]}" "$@" "${libs[@]}" -lgmp
+fi
+exec "$t/bin/clang" "${flags[@]}" --sysroot "$t" -nostdinc -isystem "$t/include/clang" "$@" \
+  -fuse-ld=lld -L "$t/lib" -L "$t/lib/glibc" -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed \
+  -lpthread_nonshared -Wl,-Bstatic -lgmp -Wl,-Bdynamic -Wl,--gc-sections -Wno-unused-command-line-argument

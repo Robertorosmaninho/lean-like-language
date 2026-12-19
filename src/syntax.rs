@@ -584,3 +584,47 @@ pub fn show_ty(t: &Ty) -> String {
         Ty::Str => "String".to_string(),
     }
 }
+
+// Padrões depois de expandir os açúcares: literais e `n + k` viram sucessores.
+#[derive(Clone)]
+pub enum MP {
+    Wild,
+    Var(String),
+    Zero,
+    Succ(Box<MP>),
+    Nil,
+    Cons(Box<MP>, Box<MP>),
+    Bool(bool),
+}
+
+pub fn to_mp(p: &Pat) -> Result<MP, String> {
+    Ok(match p {
+        Pat::Wild => MP::Wild,
+        Pat::Var(v) => MP::Var(v.clone()),
+        Pat::Num(n) => {
+            if *n > 64 {
+                return Err(format!("padrão numérico {} grande demais (o lll aceita até 64)", n));
+            }
+            let mut r = MP::Zero;
+            let mut i = 0;
+            while i < *n {
+                r = MP::Succ(Box::new(r));
+                i += 1;
+            }
+            r
+        }
+        Pat::Succ(v, k) => {
+            let mut r = if v.as_str() == "_" { MP::Wild } else { MP::Var(v.clone()) };
+            let mut i = 0;
+            while i < *k {
+                r = MP::Succ(Box::new(r));
+                i += 1;
+            }
+            r
+        }
+        Pat::Nil => MP::Nil,
+        Pat::Cons(h, t) => MP::Cons(Box::new(to_mp(h)?), Box::new(to_mp(t)?)),
+        Pat::Bool(b) => MP::Bool(*b),
+    })
+}
+

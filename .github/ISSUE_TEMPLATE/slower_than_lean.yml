@@ -1,0 +1,19 @@
+name: Slower than Lean
+description: A file that Lean checks, compiles or runs faster than lll. We treat this as a bug.
+labels: [performance]
+body:
+  - type: textarea
+    id: input
+    attributes:
+      label: Input
+      description: The file (or a link to it).
+      render: lean
+    validations:
+      required: true
+  - type: textarea
+    id: numbers
+    attributes:
+      label: Measurements
+      description: Commands and times for both, ideally with `hyperfine`, plus CPU and OS.
+    validations:
+      required: true

@@ -347,7 +347,13 @@ pub fn mk_app_n(f: &E, args: &[E]) -> E {
 
 // f a1 .. an  ->  (f, [a1, .., an])
 pub fn spine(e: &E) -> (E, Vec<E>) {
-    let mut args: Vec<E> = Vec::new();
+    let mut n = 0;
+    let mut p = e;
+    while let K::App(f, _) = &p.k {
+        n += 1;
+        p = f;
+    }
+    let mut args: Vec<E> = Vec::with_capacity(n);
     let mut cur = e.clone();
     loop {
         let next = match &cur.k {
@@ -1601,11 +1607,15 @@ impl<'a> Tc<'a> {
     }
 
     // Operações em literais Nat, como as que o kernel do Lean faz com GMP.
-    fn reduce_nat(&mut self, e: &E) -> Option<E> {
+    fn reduce_nat_e(&mut self, e: &E) -> Option<E> {
         if !matches!(e.k, K::App(_, _)) {
             return None;
         }
         let (f, args) = spine(e);
+        self.reduce_nat(&f, &args)
+    }
+
+    fn reduce_nat(&mut self, f: &E, args: &[E]) -> Option<E> {
         let c = match &f.k {
             K::Const(c, _) => *c,
             _ => return None,
@@ -1678,13 +1688,17 @@ impl<'a> Tc<'a> {
     }
 
     fn unfold(&mut self, e: &E) -> Option<E> {
-        let env = self.env;
         let (f, args) = spine(e);
+        self.unfold_spine(&f, &args)
+    }
+
+    fn unfold_spine(&mut self, f: &E, args: &[E]) -> Option<E> {
+        let env = self.env;
         match &f.k {
             K::Const(c, ls) => match &env.consts[*c as usize].kind {
                 Kind::Defn(v, _) => {
                     let v = self.inst_val(*c, u32::MAX, ls, v);
-                    Some(self.beta(&v, &args))
+                    Some(self.beta(&v, args))
                 }
                 _ => None,
             },
@@ -1703,10 +1717,14 @@ impl<'a> Tc<'a> {
         let mut t = e.clone();
         let r = loop {
             let t1 = self.whnf_core(&t);
-            if let Some(v) = self.reduce_nat(&t1) {
+            if !matches!(t1.k, K::App(_, _) | K::Const(_, _)) {
+                break t1; // nem operação de Nat nem constante para desdobrar
+            }
+            let (f, args) = spine(&t1);
+            if let Some(v) = self.reduce_nat(&f, &args) {
                 break v;
             }
-            match self.unfold(&t1) {
+            match self.unfold_spine(&f, &args) {
                 Some(t2) => t = t2,
                 None => break t1,
             }
@@ -2033,10 +2051,10 @@ impl<'a> Tc<'a> {
         let mut a = a0;
         let mut b = b0;
         loop {
-            if let Some(x) = self.reduce_nat(&a) {
+            if let Some(x) = self.reduce_nat_e(&a) {
                 a = x;
             }
-            if let Some(y) = self.reduce_nat(&b) {
+            if let Some(y) = self.reduce_nat_e(&b) {
                 b = y;
             }
             if expr_eq(&a, &b) {

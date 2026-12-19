@@ -227,30 +227,34 @@ impl<'a> Lower<'a> {
                 };
                 Ok((body, Ty::Bool))
             }
-            Expr::Do(stmts) => {
-                let mut items: Vec<(Atom, bool)> = Vec::new();
-                for s in stmts {
-                    let arg = match s {
-                        Expr::App(f, a) if f.as_str() == "IO.println" && a.len() == 1 => match &a[0] {
-                            Expr::App(g, b) if g.as_str() == "toString" && b.len() == 1 => &b[0],
-                            _ => return Err("o backend C só aceita `IO.println (toString e)`".to_string()),
-                        },
-                        _ => return Err("o backend C só aceita `IO.println (toString e)` em `main`".to_string()),
-                    };
-                    let (a, t) = self.val(arg)?;
-                    items.push((a, t == Ty::Bool));
-                }
-                let mut body = Body::Ret(Atom::Nil);
-                while let Some((a, b)) = items.pop() {
-                    body = Body::Print(a, b, Box::new(body));
-                }
-                Ok((body, Ty::Io))
-            }
+            Expr::Do(stmts) => self.io_block(stmts.iter().collect()),
+            Expr::App(f, _) if f.as_str() == "IO.println" => self.io_block(vec![e]), // `main` sem `do`
             _ => {
                 let (a, t) = self.val(e)?;
                 Ok((Body::Ret(a), t))
             }
         }
+    }
+
+    // Uma sequência de `IO.println (toString e)`, o único IO do subconjunto.
+    fn io_block(&mut self, stmts: Vec<&Expr>) -> Result<(Body, Ty), String> {
+        let mut items: Vec<(Atom, bool)> = Vec::new();
+        for s in stmts {
+            let arg = match s {
+                Expr::App(f, a) if f.as_str() == "IO.println" && a.len() == 1 => match &a[0] {
+                    Expr::App(g, b) if g.as_str() == "toString" && b.len() == 1 => &b[0],
+                    _ => return Err("o backend C só aceita `IO.println (toString e)`".to_string()),
+                },
+                _ => return Err("o backend C só aceita `IO.println (toString e)` em `main`".to_string()),
+            };
+            let (a, t) = self.val(arg)?;
+            items.push((a, t == Ty::Bool));
+        }
+        let mut body = Body::Ret(Atom::Nil);
+        while let Some((a, b)) = items.pop() {
+            body = Body::Print(a, b, Box::new(body));
+        }
+        Ok((body, Ty::Io))
     }
 
     fn val(&mut self, e: &Expr) -> Result<(Atom, Ty), String> {

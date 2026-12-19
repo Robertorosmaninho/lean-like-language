@@ -1,0 +1,1 @@
+theorem bad : Eq.{1} Nat 1 2 := Eq.refl.{1} Nat 1

@@ -1,0 +1,10 @@
+theorem add_lit : Eq.{1} Nat (Nat.add 2 3) 5 := Eq.refl.{1} Nat 5
+theorem add_zero : (n : Nat) → Eq.{1} Nat (Nat.add n 0) n := fun (n : Nat) => Eq.refl.{1} Nat n
+theorem mod_zero : (n : Nat) → Eq.{1} Nat (Nat.mod n 0) n := fun (n : Nat) => Eq.refl.{1} Nat n
+theorem div_zero : (n : Nat) → Eq.{1} Nat (Nat.div n 0) 0 := fun (n : Nat) => Eq.refl.{1} Nat 0
+theorem big : Eq.{1} Nat (Nat.mul 18446744073709551615 18446744073709551615) (Nat.add (Nat.mul 18446744073709551614 18446744073709551616) 1) :=
+  Eq.refl.{1} Nat (Nat.mul 18446744073709551615 18446744073709551615)
+theorem dec : Eq.{1} Nat (Nat.mul 7 6) 42 :=
+  of_decide_eq_true (Eq.{1} Nat (Nat.mul 7 6) 42) (Nat.decEq (Nat.mul 7 6) 42) (Eq.refl.{1} Bool Bool.true)
+theorem le : Nat.le 3 4 := of_decide_eq_true (Nat.le 3 4) (Nat.decLe 3 4) (Eq.refl.{1} Bool Bool.true)
+theorem succ_lit : Eq.{1} Nat (Nat.succ (Nat.succ Nat.zero)) 2 := Eq.refl.{1} Nat 2

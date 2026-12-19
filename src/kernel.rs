@@ -238,6 +238,7 @@ pub enum K {
     Pi(E, E),
     Let(E, E, E),
     Lit(Nat),
+    Proj(u32, u32, E), // campo i de uma estrutura (indutivo de um construtor, sem índices)
 }
 
 fn level_has_param(l: &Level) -> bool {
@@ -330,6 +331,12 @@ pub fn mk_lit(n: Nat) -> E {
     Rc::new(Expr { k: K::Lit(n), lbr: 0, fv: false, lp: false, hash: h })
 }
 
+pub fn mk_proj(s: u32, i: u32, e: E) -> E {
+    let h = mix(mix(mix(67, s as u64), i as u64), e.hash);
+    let (lbr, fv, lp) = (e.lbr, e.fv, e.lp);
+    Rc::new(Expr { k: K::Proj(s, i, e), lbr, fv, lp, hash: h })
+}
+
 pub fn mk_app_n(f: &E, args: &[E]) -> E {
     let mut r = f.clone();
     for a in args {
@@ -396,6 +403,7 @@ pub fn expr_eq(a: &E, b: &E) -> bool {
         (K::Pi(t, x), K::Pi(u, y)) => expr_eq(t, u) && expr_eq(x, y),
         (K::Let(t, v, x), K::Let(u, w, y)) => expr_eq(t, u) && expr_eq(v, w) && expr_eq(x, y),
         (K::Lit(x), K::Lit(y)) => x.eq(y),
+        (K::Proj(s, i, x), K::Proj(t, j, y)) => s == t && i == j && expr_eq(x, y),
         _ => false,
     }
 }
@@ -421,6 +429,7 @@ fn inst_core(e: &E, off: u32, vals: &[E]) -> E {
         K::Lam(t, b) => mk_lam(inst_core(t, off, vals), inst_core(b, off + 1, vals)),
         K::Pi(t, b) => mk_pi(inst_core(t, off, vals), inst_core(b, off + 1, vals)),
         K::Let(t, v, b) => mk_let(inst_core(t, off, vals), inst_core(v, off, vals), inst_core(b, off + 1, vals)),
+        K::Proj(s, i, x) => mk_proj(*s, *i, inst_core(x, off, vals)),
         _ => e.clone(),
     }
 }
@@ -458,6 +467,7 @@ fn abst_core(e: &E, off: u32, fvs: &[u32]) -> E {
         K::Lam(t, b) => mk_lam(abst_core(t, off, fvs), abst_core(b, off + 1, fvs)),
         K::Pi(t, b) => mk_pi(abst_core(t, off, fvs), abst_core(b, off + 1, fvs)),
         K::Let(t, v, b) => mk_let(abst_core(t, off, fvs), abst_core(v, off, fvs), abst_core(b, off + 1, fvs)),
+        K::Proj(s, i, x) => mk_proj(*s, *i, abst_core(x, off, fvs)),
         _ => e.clone(),
     }
 }
@@ -483,6 +493,7 @@ pub fn inst_lparams(e: &E, s: &[Level]) -> E {
         K::Lam(t, b) => mk_lam(inst_lparams(t, s), inst_lparams(b, s)),
         K::Pi(t, b) => mk_pi(inst_lparams(t, s), inst_lparams(b, s)),
         K::Let(t, v, b) => mk_let(inst_lparams(t, s), inst_lparams(v, s), inst_lparams(b, s)),
+        K::Proj(st, i, x) => mk_proj(*st, *i, inst_lparams(x, s)),
         _ => e.clone(),
     }
 }
@@ -494,6 +505,7 @@ fn mentions_const(e: &E, c: u32) -> bool {
         K::Lam(t, b) => mentions_const(t, c) || mentions_const(b, c),
         K::Pi(t, b) => mentions_const(t, c) || mentions_const(b, c),
         K::Let(t, v, b) => mentions_const(t, c) || mentions_const(v, c) || mentions_const(b, c),
+        K::Proj(_, _, x) => mentions_const(x, c),
         _ => false,
     }
 }
@@ -621,6 +633,7 @@ impl Env {
             K::Lam(t, b) => umax(self.height_of(t), self.height_of(b)),
             K::Pi(t, b) => umax(self.height_of(t), self.height_of(b)),
             K::Let(t, v, b) => umax(umax(self.height_of(t), self.height_of(v)), self.height_of(b)),
+            K::Proj(_, _, x) => self.height_of(x),
             _ => 0,
         }
     }
@@ -1335,6 +1348,7 @@ impl Env {
                 format!("let {} : {} := {}; {}", n, ts, vs, bs)
             }
             K::Lit(n) => return n.to_decimal(),
+            K::Proj(_, i, x) => return format!("{}.{}", self.show_core(x, names, 2), i + 1),
         };
         if prec >= 1 {
             format!("({})", s)
@@ -1350,11 +1364,11 @@ pub struct Tc<'a> {
     pub env: &'a Env,
     pub lctx: Vec<E>,
     nlparams: u32,
-    whnf_cache: HashMap<EKey, E>,
-    whnf_core_cache: HashMap<EKey, E>,
-    infer_cache: HashMap<EKey, E>,
-    infer_only_cache: HashMap<EKey, E>,
-    eq_cache: HashMap<(EKey, EKey), ()>,
+    whnf_cache: KMap<E>,
+    infer_cache: KMap<E>,
+    infer_only_cache: KMap<E>,
+    eq_cache: HashMap<(EKey, EKey), (), std::hash::BuildHasherDefault<KeyHasher>>,
+    lp_cache: HashMap<(u32, u32), Vec<(Rc<Vec<Level>>, E)>>,
 }
 
 // Chave de cache estrutural (como os `expr_map` do kernel do Lean): termos iguais compartilham o resultado mesmo
@@ -1376,6 +1390,26 @@ impl std::hash::Hash for EKey {
     }
 }
 
+// Os termos já carregam um hash bom; o mapa só precisa repassá-lo (o SipHash padrão custa caro aqui).
+#[derive(Default)]
+pub struct KeyHasher(u64);
+
+impl std::hash::Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = self.0.rotate_left(8) ^ (*b as u64);
+        }
+    }
+    fn write_u64(&mut self, x: u64) {
+        self.0 = self.0.rotate_left(29) ^ x;
+    }
+}
+
+type KMap<V> = HashMap<EKey, V, std::hash::BuildHasherDefault<KeyHasher>>;
+
 fn key(e: &E) -> EKey {
     EKey(e.clone())
 }
@@ -1386,11 +1420,11 @@ impl<'a> Tc<'a> {
             env,
             lctx: Vec::new(),
             nlparams,
-            whnf_cache: HashMap::new(),
-            whnf_core_cache: HashMap::new(),
-            infer_cache: HashMap::new(),
-            infer_only_cache: HashMap::new(),
-            eq_cache: HashMap::new(),
+            whnf_cache: HashMap::default(),
+            infer_cache: HashMap::default(),
+            infer_only_cache: HashMap::default(),
+            eq_cache: HashMap::default(),
+            lp_cache: HashMap::new(),
         }
     }
 
@@ -1455,17 +1489,37 @@ impl<'a> Tc<'a> {
         mk_app_n(&r, &args[n..])
     }
 
+    // `proj i (C params campos)` ~> campo i
+    fn reduce_proj(&mut self, e: &E) -> Option<E> {
+        let (i, x) = match &e.k {
+            K::Proj(_, i, x) => (*i as usize, x.clone()),
+            _ => return None,
+        };
+        let w = self.whnf(&x);
+        let (f, args) = spine(&w);
+        match &f.k {
+            K::Const(c, _) => match &self.env.consts[*c as usize].kind {
+                Kind::Ctor(_, _, np, nf) if args.len() == np + nf && i < *nf => Some(args[np + i].clone()),
+                _ => None,
+            },
+            _ => None,
+        }
+    }
+
     pub fn whnf_core(&mut self, e: &E) -> E {
         match &e.k {
             K::App(_, _) => {}
+            K::Proj(_, _, _) => {
+                return match self.reduce_proj(e) {
+                    Some(r) => self.whnf_core(&r),
+                    None => e.clone(),
+                };
+            }
             K::Let(_, v, b) => {
                 let r = instantiate1(b, v);
                 return self.whnf_core(&r);
             }
             _ => return e.clone(),
-        }
-        if let Some(r) = self.whnf_core_cache.get(&key(e)) {
-            return r.clone();
         }
         let (f, args) = spine(e);
         let f2 = self.whnf_core(&f);
@@ -1496,7 +1550,7 @@ impl<'a> Tc<'a> {
                 }
             }
         };
-        self.whnf_core_cache.insert(key(e), r.clone());
+
         r
     }
 
@@ -1531,7 +1585,7 @@ impl<'a> Tc<'a> {
         if cargs.len() != nparams + rule.nfields {
             return None;
         }
-        let rhs = inst_lparams(&rule.rhs, ls);
+        let rhs = self.inst_val(c, cidx as u32, ls, &rule.rhs);
         let mut new_args: Vec<E> = args[..nparams + 1 + nminors].to_vec();
         let mut i = nparams;
         while i < cargs.len() {
@@ -1600,12 +1654,36 @@ impl<'a> Tc<'a> {
         mk_const0(if b { self.env.bool_true } else { self.env.bool_false })
     }
 
-    fn unfold(&self, e: &E) -> Option<E> {
+    // O corpo de uma constante com os universos instanciados, memoizado: os polimórficos (HAdd.hAdd.{0,0,0},
+    // ite.{1}, List.rec...) são desdobrados milhões de vezes com os mesmos níveis.
+    fn inst_val(&mut self, c: u32, slot: u32, ls: &Rc<Vec<Level>>, v: &E) -> E {
+        if ls.is_empty() || !v.lp {
+            return v.clone();
+        }
+        if let Some(list) = self.lp_cache.get(&(c, slot)) {
+            for (k, r) in list {
+                if Rc::ptr_eq(k, ls) || **k == **ls {
+                    return r.clone();
+                }
+            }
+        }
+        let r = inst_lparams(v, ls);
+        match self.lp_cache.get_mut(&(c, slot)) {
+            Some(list) => list.push((ls.clone(), r.clone())),
+            None => {
+                self.lp_cache.insert((c, slot), vec![(ls.clone(), r.clone())]);
+            }
+        }
+        r
+    }
+
+    fn unfold(&mut self, e: &E) -> Option<E> {
+        let env = self.env;
         let (f, args) = spine(e);
         match &f.k {
-            K::Const(c, ls) => match &self.env.consts[*c as usize].kind {
+            K::Const(c, ls) => match &env.consts[*c as usize].kind {
                 Kind::Defn(v, _) => {
-                    let v = inst_lparams(v, ls);
+                    let v = self.inst_val(*c, u32::MAX, ls, v);
                     Some(self.beta(&v, &args))
                 }
                 _ => None,
@@ -1683,6 +1761,7 @@ impl<'a> Tc<'a> {
             }
             K::Lit(_) => mk_const0(self.env.nat),
             K::App(_, _) => self.infer_app(e, only)?,
+            K::Proj(st, i, x) => self.infer_proj(*st, *i, x, only)?,
             K::Lam(_, _) => self.infer_lam(e, only)?,
             K::Pi(_, _) => self.infer_pi(e, only)?,
             K::Let(t, v, b) => {
@@ -1703,6 +1782,59 @@ impl<'a> Tc<'a> {
             self.infer_cache.insert(key(e), r.clone());
         }
         Ok(r)
+    }
+
+    fn infer_proj(&mut self, st: u32, i: u32, x: &E, only: bool) -> Result<E, String> {
+        let env = self.env;
+        let xt = self.infer(x, only)?;
+        let xt = self.whnf(&xt);
+        let (f, args) = spine(&xt);
+        let ls = match &f.k {
+            K::Const(c, ls) if *c == st => ls.clone(),
+            _ => return Err(format!("projeção de algo que não é `{}`", env.consts[st as usize].name)),
+        };
+        let (np, ctor) = match &env.consts[st as usize].kind {
+            Kind::Ind(np, 0, cs) if cs.len() == 1 => (*np, cs[0]),
+            _ => return Err(format!("`{}` não é uma estrutura", env.consts[st as usize].name)),
+        };
+        if args.len() != np {
+            return Err("projeção com parâmetros errados".to_string());
+        }
+        let mut t = inst_lparams(&env.consts[ctor as usize].ty, &ls);
+        let mut k = 0;
+        while k < np {
+            t = match &t.k {
+                K::Pi(_, b) => instantiate1(b, &args[k]),
+                _ => return Err("construtor mal formado".to_string()),
+            };
+            k += 1;
+        }
+        let mut j = 0;
+        while j < i {
+            t = match &t.k {
+                K::Pi(_, b) => instantiate1(b, &mk_proj(st, j, x.clone())),
+                _ => return Err("índice de projeção grande demais".to_string()),
+            };
+            j += 1;
+        }
+        let ft = match &t.k {
+            K::Pi(d, _) => d.clone(),
+            _ => return Err("índice de projeção grande demais".to_string()),
+        };
+        // De uma prova (estrutura em Prop) só se projetam provas.
+        if !only {
+            let s = self.infer(&xt, true)?;
+            if let K::Sort(l) = &self.whnf(&s).k {
+                if level_is_zero(l) {
+                    let fs = self.infer(&ft, true)?;
+                    let is_prop = matches!(&self.whnf(&fs).k, K::Sort(l2) if level_is_zero(l2));
+                    if !is_prop {
+                        return Err("projeção de um dado a partir de uma prova".to_string());
+                    }
+                }
+            }
+        }
+        Ok(ft)
     }
 
     fn infer_app(&mut self, e: &E, only: bool) -> Result<E, String> {
@@ -2008,6 +2140,11 @@ impl<'a> Tc<'a> {
                 return true;
             }
             (K::FVar(x), K::FVar(y)) => return x == y,
+            (K::Proj(s, i, x), K::Proj(t, j, y)) => {
+                if s == t && i == j && self.is_def_eq(x, y) {
+                    return true;
+                }
+            }
             (K::App(_, _), K::App(_, _)) => {
                 let (fa, xa) = spine(a);
                 let (fb, xb) = spine(b);

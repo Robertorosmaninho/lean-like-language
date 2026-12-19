@@ -1,0 +1,1 @@
+theorem bad : Eq.{1} Bool Bool.true Bool.false := of_decide_eq_true (Eq.{1} Bool Bool.true Bool.false) (instDecidableEqBool Bool.true Bool.false) (Eq.refl.{1} Bool Bool.true)

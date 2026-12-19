@@ -1,0 +1,17 @@
+-- fib por brecOn, como o Lean compila `| 0 => 0 | 1 => 1 | n + 2 => fib n + fib (n + 1)`
+def fib : Nat → Nat := fun (t : Nat) =>
+  Nat.brecOn.{1} (fun (x : Nat) => Nat) t
+    (fun (n : Nat) (b : Nat.below.{1} (fun (x : Nat) => Nat) n) =>
+      Nat.casesOn.{1} (fun (m : Nat) => Nat.below.{1} (fun (x : Nat) => Nat) m → Nat) n
+        (fun (b0 : PUnit.{1}) => 0)
+        (fun (m : Nat) (b1 : PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) m)) =>
+          Nat.casesOn.{1} (fun (k : Nat) => PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k) → Nat) m
+            (fun (b2 : PProd.{1, 1} Nat PUnit.{1}) => 1)
+            (fun (k : Nat) (b3 : PProd.{1, 1} Nat (PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k))) =>
+              Nat.add (PProd.fst.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k)
+                         (PProd.snd.{1, 1} Nat (PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k)) b3))
+                      (PProd.fst.{1, 1} Nat (PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k)) b3))
+            b1)
+        b)
+theorem fib20 : Eq.{1} Nat (fib 20) 6765 :=
+  of_decide_eq_true (Eq.{1} Nat (fib 20) 6765) (Nat.decEq (fib 20) 6765) (Eq.refl.{1} Bool Bool.true)

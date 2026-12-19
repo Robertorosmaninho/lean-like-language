@@ -1,0 +1,4 @@
+inductive Or2 (a b : Prop) : Prop where
+  | inl : a → Or2 a b
+  | inr : b → Or2 a b
+def h : (a b : Prop) → Or2 a b → Bool := fun (a b : Prop) (o : Or2 a b) => Or2.rec.{1} a b (fun (x : Or2 a b) => Bool) (fun (x : a) => Bool.true) (fun (y : b) => Bool.false) o

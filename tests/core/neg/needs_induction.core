@@ -1,0 +1,1 @@
+theorem bad : (n : Nat) → Eq.{1} Nat (Nat.add 0 n) n := fun (n : Nat) => Eq.refl.{1} Nat n

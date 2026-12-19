@@ -11,159 +11,14 @@
 // decide [+kernel] | by rfl | rfl`, os tipos Nat, Bool, List T e IO Unit, `if`, `match`, `do` com
 // `IO.println (toString e)`. Nat é u64 com overflow checado (o Lean usa precisão arbitrária).
 
+mod kparse;
+mod kernel;
+mod lex;
+mod nat;
+mod prelude;
+
+use lex::{lex, Tok, Token};
 use std::rc::Rc;
-
-// ------------------------------------------------------------------------------------- léxico
-
-#[derive(Clone, PartialEq)]
-enum Tok {
-    Ident(String),
-    Num(u64),
-    Sym(String),
-    Eof,
-}
-
-#[derive(Clone)]
-struct Token {
-    tok: Tok,
-    line: usize,
-    col: usize,
-    first: bool, // primeiro token da linha (o layout do Lean depende disso)
-}
-
-const SYMS: [&str; 28] = [
-    ":=", "=>", "::", "->", "<=", ">=", "==", "!=", "&&", "||", "→", "≤", "≥", "(", ")", "[", "]",
-    ",", ":", "|", "+", "-", "*", "/", "%", "<", ">", "=",
-];
-
-fn canon(s: &str) -> String {
-    if s == "->" {
-        "→".to_string()
-    } else if s == "<=" {
-        "≤".to_string()
-    } else if s == ">=" {
-        "≥".to_string()
-    } else {
-        s.to_string()
-    }
-}
-
-fn starts_with_at(cs: &[char], i: usize, s: &str) -> bool {
-    let mut j = i;
-    for c in s.chars() {
-        if j >= cs.len() || cs[j] != c {
-            return false;
-        }
-        j += 1;
-    }
-    true
-}
-
-fn lex(src: &str) -> Result<Vec<Token>, String> {
-    let cs: Vec<char> = src.chars().collect();
-    let mut out: Vec<Token> = Vec::new();
-    let mut i = 0;
-    let mut line = 1;
-    let mut col = 0;
-    let mut first = true;
-    while i < cs.len() {
-        let c = cs[i];
-        if c == '\n' {
-            i += 1;
-            line += 1;
-            col = 0;
-            first = true;
-            continue;
-        }
-        if c.is_whitespace() {
-            i += 1;
-            col += 1;
-            continue;
-        }
-        if c == '-' && i + 1 < cs.len() && cs[i + 1] == '-' {
-            while i < cs.len() && cs[i] != '\n' {
-                i += 1;
-            }
-            continue;
-        }
-        if c == '/' && i + 1 < cs.len() && cs[i + 1] == '-' {
-            let mut depth = 0;
-            loop {
-                if i + 1 >= cs.len() {
-                    return Err(format!("linha {}: comentário sem fim", line));
-                }
-                if cs[i] == '/' && cs[i + 1] == '-' {
-                    depth += 1;
-                    i += 2;
-                    col += 2;
-                } else if cs[i] == '-' && cs[i + 1] == '/' {
-                    depth -= 1;
-                    i += 2;
-                    col += 2;
-                    if depth == 0 {
-                        break;
-                    }
-                } else {
-                    if cs[i] == '\n' {
-                        line += 1;
-                        col = 0;
-                        first = true;
-                    } else {
-                        col += 1;
-                    }
-                    i += 1;
-                }
-            }
-            continue;
-        }
-        let start = col;
-        let tok = if c.is_ascii_digit() {
-            let mut n: u64 = 0;
-            while i < cs.len() && cs[i].is_ascii_digit() {
-                let d = (cs[i] as u32 - '0' as u32) as u64;
-                n = match n.checked_mul(10) {
-                    Some(m) => match m.checked_add(d) {
-                        Some(r) => r,
-                        None => return Err(format!("linha {}: número grande demais", line)),
-                    },
-                    None => return Err(format!("linha {}: número grande demais", line)),
-                };
-                i += 1;
-                col += 1;
-            }
-            Tok::Num(n)
-        } else if c.is_alphabetic() || c == '_' {
-            let mut s = String::new();
-            while i < cs.len()
-                && (cs[i].is_alphanumeric() || cs[i] == '_' || cs[i] == '.' || cs[i] == '\'')
-            {
-                s.push(cs[i]);
-                i += 1;
-                col += 1;
-            }
-            Tok::Ident(s)
-        } else {
-            let mut found = String::new();
-            for s in SYMS {
-                if starts_with_at(&cs, i, s) {
-                    found = s.to_string();
-                    break;
-                }
-            }
-            if found.is_empty() {
-                return Err(format!("linha {}:{}: caractere inesperado '{}'", line, col + 1, c));
-            }
-            let n = found.chars().count();
-            i += n;
-            col += n;
-            Tok::Sym(canon(found.as_str()))
-        };
-        out.push(Token { tok, line, col: start, first });
-        first = false;
-    }
-    out.push(Token { tok: Tok::Eof, line: line + 1, col: 0, first: true });
-    Ok(out)
-}
 
 // ---------------------------------------------------------------------------------------- AST
 
@@ -580,7 +435,7 @@ impl Parser {
     fn starts_atom(&self) -> bool {
         match &self.cur().tok {
             Tok::Ident(s) => !is_keyword(s.as_str()),
-            Tok::Num(_) => true,
+            Tok::Num(_) | Tok::Big(_) => true,
             Tok::Sym(s) => s.as_str() == "(" || s.as_str() == "[",
             Tok::Eof => false,
         }
@@ -652,6 +507,7 @@ impl Parser {
                 self.stop_col = saved;
                 Ok(result)
             }
+            Tok::Big(_) => Err(format!("{}: número grande demais", here)),
             Tok::Eof => Err(format!("{}: fim de arquivo inesperado", here)),
         }
     }
@@ -725,6 +581,7 @@ impl Parser {
                     Err(format!("{}: `{}` inesperado num padrão", here, s))
                 }
             }
+            Tok::Big(_) => Err(format!("{}: número grande demais", here)),
             Tok::Eof => Err(format!("{}: fim de arquivo inesperado", here)),
         }
     }
@@ -1969,8 +1826,38 @@ fn drive(mode: &str, src: &str, no_proofs: bool) -> Result<(), String> {
     }
 }
 
+fn load_prelude() -> Result<kernel::Env, String> {
+    let mut env = kernel::Env::new();
+    kparse::load(&mut env, prelude::PRELUDE)?;
+    Ok(env)
+}
+
 fn main() {
     let args: Vec<String> = std::env::args().collect();
+    if args.len() == 2 && args[1].as_str() == "prelude" {
+        match load_prelude() {
+            Ok(env) => println!("ok: prelúdio com {} constantes", env.consts.len()),
+            Err(e) => {
+                eprintln!("erro: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
+    if args.len() == 3 && args[1].as_str() == "core" {
+        let r = match std::fs::read_to_string(args[2].as_str()) {
+            Ok(src) => load_prelude().and_then(|mut env| kparse::load(&mut env, src.as_str()).map(|_| env)),
+            Err(_) => Err(format!("não consegui ler {}", args[2])),
+        };
+        match r {
+            Ok(env) => println!("ok: {} constantes", env.consts.len()),
+            Err(e) => {
+                eprintln!("erro: {}", e);
+                std::process::exit(1);
+            }
+        }
+        return;
+    }
     if args.len() < 3 {
         eprintln!("uso: lll check|run ARQUIVO [--no-proofs]");
         std::process::exit(2);

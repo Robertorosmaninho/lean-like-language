@@ -1,0 +1,1 @@
+theorem bad : Eq.{1} Nat (Nat.mul 7 6) 41 := of_decide_eq_true (Eq.{1} Nat (Nat.mul 7 6) 41) (Nat.decEq (Nat.mul 7 6) 41) (Eq.refl.{1} Bool Bool.true)

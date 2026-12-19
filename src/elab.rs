@@ -31,6 +31,7 @@ struct Ids {
     band: u32,
     bor: u32,
     bne: u32,
+    bnot: u32,
     beq: u32,
     beq_inst: u32,
     dec_eq_nat: u32,
@@ -86,6 +87,7 @@ impl Ids {
             band: id(env, "Bool.and")?,
             bor: id(env, "Bool.or")?,
             bne: id(env, "bne")?,
+            bnot: id(env, "Bool.not")?,
             beq: id(env, "BEq.beq")?,
             beq_inst: id(env, "instBEqOfDecidableEq")?,
             dec_eq_nat: id(env, "instDecidableEqNat")?,
@@ -494,6 +496,13 @@ impl<'a> Elab<'a> {
             }
             Expr::App(name, args) => self.app(name.as_str(), args),
             Expr::Bin(op, a, b) => self.bin(*op, a, b),
+            Expr::Not(b) => {
+                let (x, t) = self.expr(b, Some(&Ty::Bool))?;
+                if t != Ty::Bool {
+                    return Err(format!("`!` espera Bool, recebeu {}", show_ty(&t)));
+                }
+                Ok((app(c0(self.ids.bnot), &[x]), Ty::Bool))
+            }
             Expr::If(c, t, f) => {
                 let (p, inst) = self.cond(c)?;
                 let (tv, tt) = self.expr(t, want)?;
@@ -977,6 +986,7 @@ fn find_calls<'e>(e: &'e Expr, name: &str, out: &mut Vec<&'e Vec<Expr>>) {
             find_calls(a, name, out);
             find_calls(b, name, out);
         }
+        Expr::Not(a) => find_calls(a, name, out),
         Expr::If(c, t, f) => {
             find_calls(c, name, out);
             find_calls(t, name, out);

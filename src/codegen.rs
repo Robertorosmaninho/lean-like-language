@@ -154,15 +154,6 @@ impl<'a> Lower<'a> {
         Atom::Var(x)
     }
 
-    fn atom_ty(&self, a: &Atom) -> Ty {
-        match a {
-            Atom::Var(v) => self.vtys[*v as usize].clone(),
-            Atom::Nat(_) => Ty::Nat,
-            Atom::Bool(_) => Ty::Bool,
-            Atom::Nil => Ty::List(Box::new(Ty::Nat)),
-        }
-    }
-
     // Corpo em posição de cauda; devolve também o tipo do resultado.
     fn tail(&mut self, e: &Expr) -> Result<(Body, Ty), String> {
         let saved = std::mem::replace(&mut self.lets, Vec::new());
@@ -292,6 +283,10 @@ impl<'a> Lower<'a> {
                 Ok((self.bind(Rhs::Call(idx, atoms), ret.clone()), ret))
             }
             Expr::Bin(op, a, b) => self.bin(*op, a, b),
+            Expr::Not(a) => {
+                let (x, _) = self.val(a)?;
+                Ok((self.bind(Rhs::Prim(Prim::Not, vec![x]), Ty::Bool), Ty::Bool))
+            }
             Expr::If(_, _, _) | Expr::Match(_, _) => {
                 let (body, t) = self.tail(e)?;
                 Ok((self.bind(Rhs::Join(Box::new(body)), t.clone()), t))

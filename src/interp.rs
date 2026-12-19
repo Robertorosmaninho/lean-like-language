@@ -115,6 +115,7 @@ enum Ir {
     Call(usize, Vec<Ir>),
     Cons(Box<Ir>, Box<Ir>),
     Bin(Op, Box<Ir>, Box<Ir>),
+    Not(Box<Ir>),
     If(Box<Ir>, Box<Ir>, Box<Ir>),
     Match(Vec<Ir>, Vec<IrArm>),
     ToString(Box<Ir>),
@@ -191,6 +192,7 @@ impl<'a> Compiler<'a> {
             Expr::Nil => Ok(Ir::Nil),
             Expr::Cons(h, t) => Ok(Ir::Cons(self.boxed(h)?, self.boxed(t)?)),
             Expr::Bin(op, a, b) => Ok(Ir::Bin(*op, self.boxed(a)?, self.boxed(b)?)),
+            Expr::Not(a) => Ok(Ir::Not(self.boxed(a)?)),
             Expr::If(c, t, f) => Ok(Ir::If(self.boxed(c)?, self.boxed(t)?, self.boxed(f)?)),
             Expr::Do(stmts) => {
                 let mut out = Vec::new();
@@ -342,6 +344,10 @@ impl<'a> Vm<'a> {
                 let r = self.run(&func.body, nb);
                 self.stack.truncate(nb);
                 r
+            }
+            Ir::Not(a) => {
+                let x = self.run(a, base)?;
+                Ok(Value::Bool(!as_bool(&x)?))
             }
             Ir::Bin(op, a, b) => {
                 let x = self.run(a, base)?;

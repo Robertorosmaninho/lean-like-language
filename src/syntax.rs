@@ -50,6 +50,7 @@ pub enum Expr {
     Cons(Box<Expr>, Box<Expr>),
     App(String, Vec<Expr>), // variável local, função global ou primitiva
     Bin(Op, Box<Expr>, Box<Expr>),
+    Not(Box<Expr>), // `!b`, isto é, `Bool.not b`
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     Match(Vec<Expr>, Vec<Arm>),
     Do(Vec<Expr>),
@@ -379,6 +380,11 @@ impl Parser {
     }
 
     pub fn prefix(&mut self) -> Result<Expr, String> {
+        if self.is_sym("!") {
+            // como no Lean (`notation:max "!" b:40`): pega `==`, `≤`, `+`… mas não `&&` nem `||`
+            self.bump();
+            return Ok(Expr::Not(Box::new(self.binary(40)?)));
+        }
         if self.is_word("if") {
             self.bump();
             let c = self.expr()?;

@@ -17,9 +17,9 @@ pub struct Token {
     pub first: bool, // primeiro token da linha (o layout do Lean depende disso)
 }
 
-const SYMS: [&str; 31] = [
+const SYMS: [&str; 32] = [
     ".{", "{", "}", ":=", "=>", "::", "->", "<=", ">=", "==", "!=", "&&", "||", "→", "≤", "≥", "(", ")", "[", "]",
-    ",", ":", "|", "+", "-", "*", "/", "%", "<", ">", "=",
+    ",", ":", "|", "+", "-", "*", "/", "%", "<", ">", "=", "!",
 ];
 
 fn canon(s: &str) -> String {

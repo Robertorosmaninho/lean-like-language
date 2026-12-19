@@ -1948,11 +1948,35 @@ impl<'a> Tc<'a> {
         if self.eq_cache.contains_key(&k) {
             return true;
         }
+        if self.closed_data(a, b) {
+            match crate::machine::closed_def_eq(self.env, a, b) {
+                Some(true) => {
+                    self.eq_cache.insert(k, ());
+                    return true;
+                }
+                Some(false) => return false,
+                None => {}
+            }
+        }
         let r = self.def_eq_core(a, b);
         if r {
             self.eq_cache.insert(k, ());
         }
         r
+    }
+
+    // Vale tentar a máquina call-by-need (machine.rs)? Os dois lados fechados, e um deles com cara de dado (um
+    // literal ou um construtor aplicado), como em `decide p =?= true`.
+    fn closed_data(&self, a: &E, b: &E) -> bool {
+        let closed = |e: &E| e.lbr == 0 && !e.fv && !e.lp;
+        let data = |e: &E| match &e.k {
+            K::Lit(_) => true,
+            _ => match head_const(e) {
+                Some(c) => matches!(self.env.consts[c as usize].kind, Kind::Ctor(_, _, _, _)),
+                None => false,
+            },
+        };
+        closed(a) && closed(b) && (data(a) || data(b))
     }
 
     fn quick(&mut self, a: &E, b: &E) -> Option<bool> {

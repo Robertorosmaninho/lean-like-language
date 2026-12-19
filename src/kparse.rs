@@ -252,6 +252,21 @@ impl<'a> P<'a> {
             return Ok(e);
         }
         let s = self.ident()?;
+        if s.as_str() == "proj" {
+            // proj Estrutura i e  (i começa em 0)
+            let st = self.ident()?;
+            let st = match self.env.find(st.as_str()) {
+                Some(c) => c,
+                None => return self.fail(&format!("`{}` não está definida", st)),
+            };
+            let i = match self.cur() {
+                Tok::Num(i) => *i as u32,
+                _ => return self.fail("esperava o índice do campo"),
+            };
+            self.bump();
+            let x = self.atom()?;
+            return Ok(mk_proj(st, i, x));
+        }
         if s.as_str() == "Prop" {
             return Ok(mk_sort(Level::Zero));
         }
@@ -392,6 +407,7 @@ fn lift_core(e: &E, off: u32, by: u32) -> E {
         K::Lam(t, b) => mk_lam(lift_core(t, off, by), lift_core(b, off + 1, by)),
         K::Pi(t, b) => mk_pi(lift_core(t, off, by), lift_core(b, off + 1, by)),
         K::Let(t, v, b) => mk_let(lift_core(t, off, by), lift_core(v, off, by), lift_core(b, off + 1, by)),
+        K::Proj(st, i, x) => mk_proj(*st, *i, lift_core(x, off, by)),
         _ => e.clone(),
     }
 }

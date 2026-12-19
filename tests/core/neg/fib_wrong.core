@@ -8,9 +8,8 @@ def fib : Nat → Nat := fun (t : Nat) =>
           Nat.casesOn.{1} (fun (k : Nat) => PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k) → Nat) m
             (fun (b2 : PProd.{1, 1} Nat PUnit.{1}) => 1)
             (fun (k : Nat) (b3 : PProd.{1, 1} Nat (PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k))) =>
-              Nat.add (PProd.fst.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k)
-                         (PProd.snd.{1, 1} Nat (PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k)) b3))
-                      (PProd.fst.{1, 1} Nat (PProd.{1, 1} Nat (Nat.below.{1} (fun (x : Nat) => Nat) k)) b3))
+              Nat.add (proj PProd 0 (proj PProd 1 b3))
+                      (proj PProd 0 b3))
             b1)
         b)
 theorem fib20_bad : Eq.{1} Nat (fib 20) 6766 :=

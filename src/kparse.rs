@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // Core syntax: the prelude is written in it and every declaration goes through the kernel.
 //
 // Everything is explicit, with no implicit arguments and no universe inference:

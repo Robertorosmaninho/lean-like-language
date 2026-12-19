@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // The interpreter behind `lll run` (the equivalent of `lean --run`): compiles the AST to a slot-based IR and executes it.
 
 use crate::nat::Nat;

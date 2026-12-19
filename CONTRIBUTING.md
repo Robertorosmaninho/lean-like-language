@@ -37,4 +37,18 @@ The C tests need GMP (`libgmp-dev` on Debian/Ubuntu, `brew install gmp` on macOS
 
 If lll accepts a false theorem, please do **not** open a public issue: follow [SECURITY.md](SECURITY.md).
 
+## License of contributions
+
+lll is licensed under the Apache License 2.0. Unless you state otherwise, any contribution you submit is licensed
+under the same terms (section 5 of the license). You keep the copyright on your contributions, and git history
+credits you as their author.
+
+Keep the existing copyright and SPDX lines at the top of each file, and the [NOTICE](NOTICE) file. A new source file
+starts with an SPDX line and your own copyright line:
+
+```
+// Copyright 2026 Your Name
+// SPDX-License-Identifier: Apache-2.0
+```
+
 By participating you agree to follow the [Code of Conduct](CODE_OF_CONDUCT.md).

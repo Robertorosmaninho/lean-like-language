@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // Elaborator: translates the surface AST into kernel terms, like the Lean 4 elaborator.
 //
 // - Operators go through the same classes as in Lean (`a + b` becomes HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat)

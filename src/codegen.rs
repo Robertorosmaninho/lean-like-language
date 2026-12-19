@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // Native backend: generates C from the AST (the role of `lean -c`), to be compiled by `lllc` (the role of `leanc`).
 //
 // 1. Lowers each definition to an A-normal-form IR with decision trees (`match` becomes cascaded tests,

@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // Surface syntax: the subset of Lean 4 that lll accepts (AST and parser).
 
 use crate::lex::{Tok, Token};

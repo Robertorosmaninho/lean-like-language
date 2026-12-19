@@ -1,0 +1,12 @@
+lll (lean-like-language)
+Copyright 2026 Roberto Rosmaninho
+
+This product includes software developed by Roberto Rosmaninho
+(https://github.com/Robertorosmaninho/lean-like-language).
+
+lll reimplements the behavior of Lean 4 (https://github.com/leanprover/lean4): its prelude and elaborator follow
+the definitions and term encodings of Lean 4.37. Lean 4 is licensed under the Apache License 2.0,
+Copyright (c) Microsoft Corporation, Lean FRO, LLC and other contributors.
+
+Binaries built with Rattle (https://github.com/anthropics/rattle) include Rattle's standard library, which is
+licensed under the Apache License 2.0; see Rattle's LICENSE and NOTICE files.

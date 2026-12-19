@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Roberto Rosmaninho
+# SPDX-License-Identifier: Apache-2.0
 # Builds lll with Rattle without proofs (fast, for development). The real build, with proofs, is the Bazel one:
 # `bazel build //:lll`. Usage: scripts/build-unproved.sh [-O3]; requires RATTLE_LIB (bazel-bin/external/rattle+/library).
 set -euo pipefail

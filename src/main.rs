@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // lll (lean-like-language): a subset of Lean 4, written in Rattle (a Rust dialect).
 //
 // Pipeline, as in Lean: lexer -> parser -> elaborator (types, pattern matching to casesOn, structural recursion

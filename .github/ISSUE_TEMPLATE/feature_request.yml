@@ -1,0 +1,17 @@
+name: Lean feature request
+description: A Lean 4 feature you would like lll to support.
+labels: [enhancement]
+body:
+  - type: textarea
+    id: feature
+    attributes:
+      label: Feature
+      description: The Lean syntax or behavior, with a small example file.
+      render: lean
+    validations:
+      required: true
+  - type: textarea
+    id: why
+    attributes:
+      label: Why it matters
+      description: What real file or project needs it?

@@ -1,0 +1,26 @@
+name: CI
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  test:
+    name: Tests (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, macos-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Install GMP
+        run: |
+          if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y libgmp-dev; else brew install gmp; fi
+      - name: Build
+        run: rustc --edition 2021 -O src/main.rs -o lll
+      - name: Tests
+        run: tests/run.sh "$PWD/lll"
+      - name: Tests with sanitizers
+        run: LLL_TEST_CFLAGS="-fsanitize=address,undefined" tests/run.sh "$PWD/lll"

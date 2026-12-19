@@ -1,14 +1,14 @@
-// O kernel do lll: uma teoria de tipos dependentes no estilo do kernel do Lean 4.
+// The lll kernel: a dependent type theory in the style of the Lean 4 kernel.
 //
-// Universos com parâmetros, Π, λ, let, constantes, tipos indutivos com recursores gerados, redução beta, delta,
-// iota e zeta, igualdade definicional com delta preguiçoso, eta e irrelevância de provas, e literais Nat com as
-// operações aceleradas (como o GMP no kernel do Lean). Toda definição, inclusive as do prelúdio, passa por aqui.
+// Universe parameters, Π, λ, let, constants, inductive types with generated recursors, beta, delta, iota and
+// zeta reduction, definitional equality with lazy delta, eta and proof irrelevance, and Nat literals with
+// accelerated operations (like GMP in the Lean kernel). Every definition, including the prelude's, goes through here.
 
 use crate::nat::Nat;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-// ------------------------------------------------------------------------------------------- universos
+// ------------------------------------------------------------------------------------------- universes
 
 #[derive(Clone, PartialEq)]
 pub enum Level {
@@ -107,8 +107,8 @@ fn leval(l: &Level, assign: &[u64]) -> u64 {
     }
 }
 
-// Compara dois universos em todas as atribuições dos parâmetros em 0..=K+1, onde K limita os sucessores. Como os
-// níveis são funções lineares por partes com quebras em diferenças <= K, isso decide a relação.
+// Compares two universes under every assignment of the parameters in 0..=K+1, where K bounds the successors. Since
+// levels are piecewise-linear functions with breakpoints at differences <= K, this decides the relation.
 // mode 0: a == b; mode 1: a >= b.
 fn lcompare(a: &Level, b: &Level, mode: u32) -> bool {
     let np = {
@@ -134,7 +134,7 @@ fn lcompare(a: &Level, b: &Level, mode: u32) -> bool {
         if !ok {
             return false;
         }
-        // próxima atribuição
+        // next assignment
         let mut j = 0;
         loop {
             if j == np {
@@ -211,7 +211,7 @@ pub fn show_level(l: &Level, names: &[String]) -> String {
     }
 }
 
-// ------------------------------------------------------------------------------------------- termos
+// ------------------------------------------------------------------------------------------- terms
 
 fn mix(h: u64, x: u64) -> u64 {
     let v = h ^ x.wrapping_add(0x9e37_79b9_7f4a_7c15).wrapping_add(h << 6).wrapping_add(h >> 2);
@@ -222,9 +222,9 @@ pub type E = Rc<Expr>;
 
 pub struct Expr {
     pub k: K,
-    pub lbr: u32,    // 1 + o maior índice de de Bruijn solto
-    pub fv: bool,    // tem variável livre (FVar)
-    pub lp: bool,    // tem parâmetro de universo
+    pub lbr: u32,    // 1 + the largest loose de Bruijn index
+    pub fv: bool,    // has a free variable (FVar)
+    pub lp: bool,    // has a universe parameter
     pub hash: u64,
 }
 
@@ -238,7 +238,7 @@ pub enum K {
     Pi(E, E),
     Let(E, E, E),
     Lit(Nat),
-    Proj(u32, u32, E), // campo i de uma estrutura (indutivo de um construtor, sem índices)
+    Proj(u32, u32, E), // field i of a structure (single-constructor inductive, no indices)
 }
 
 fn level_has_param(l: &Level) -> bool {
@@ -414,7 +414,7 @@ pub fn expr_eq(a: &E, b: &E) -> bool {
     }
 }
 
-// Substitui as variáveis ligadas 0..n-1 (acima de `off`) por vals; vals[n-1] é a de índice 0. vals são fechados.
+// Replaces bound variables 0..n-1 (above `off`) with vals; vals[n-1] is the one with index 0. vals are closed.
 fn inst_core(e: &E, off: u32, vals: &[E]) -> E {
     if e.lbr <= off {
         return e.clone();
@@ -452,7 +452,7 @@ pub fn instantiate1(e: &E, v: &E) -> E {
     inst_core(e, 0, &vals)
 }
 
-// Troca as FVars fvs[j] por BVar(off + n - 1 - j).
+// Replaces the FVars fvs[j] with BVar(off + n - 1 - j).
 fn abst_core(e: &E, off: u32, fvs: &[u32]) -> E {
     if !e.fv {
         return e.clone();
@@ -516,7 +516,7 @@ fn mentions_const(e: &E, c: u32) -> bool {
     }
 }
 
-// ------------------------------------------------------------------------------------------- ambiente
+// ------------------------------------------------------------------------------------------- environment
 
 pub struct RecRule {
     pub nfields: usize,
@@ -524,12 +524,12 @@ pub struct RecRule {
 }
 
 pub enum Kind {
-    Axiom,                     // `extern`: constante sem valor (primitivas de IO, String)
-    Defn(E, u32),              // valor e altura
+    Axiom,                     // `extern`: constant without a value (IO, String primitives)
+    Defn(E, u32),              // value and height
     Thm(E),
-    Ind(usize, usize, Vec<u32>), // nparams, nindices, construtores
-    Ctor(u32, usize, usize, usize), // indutivo, índice, nparams, nfields
-    Rec(u32, usize, usize, usize, Vec<RecRule>), // indutivo, nparams, nindices, nminors, regras
+    Ind(usize, usize, Vec<u32>), // nparams, nindices, constructors
+    Ctor(u32, usize, usize, usize), // inductive, index, nparams, nfields
+    Rec(u32, usize, usize, usize, Vec<RecRule>), // inductive, nparams, nindices, nminors, rules
 }
 
 pub struct Const {
@@ -545,7 +545,7 @@ pub struct Env {
     pub nat: u32,
     pub nat_zero: u32,
     pub nat_succ: u32,
-    pub nat_ops: Vec<(u32, u32)>, // (constante, operação): 0 add 1 sub 2 mul 3 div 4 mod 5 beq 6 ble
+    pub nat_ops: Vec<(u32, u32)>, // (constant, operation): 0 add 1 sub 2 mul 3 div 4 mod 5 beq 6 ble
     pub bool_true: u32,
     pub bool_false: u32,
 }
@@ -573,7 +573,7 @@ impl Env {
         }
     }
 
-    // Registra um nome provisório para que os construtores de um indutivo o citem antes de ele existir.
+    // Registers a provisional name so an inductive's constructors can refer to it before it exists.
     pub fn reserve(&mut self, name: &str, lparams: Vec<String>, ty: E) -> u32 {
         let id = self.consts.len() as u32;
         self.names.insert(name.to_string(), id);
@@ -591,7 +591,7 @@ impl Env {
 
     fn push(&mut self, c: Const) -> Result<u32, String> {
         if self.names.contains_key(c.name.as_str()) {
-            return Err(format!("`{}` já foi declarada", c.name));
+            return Err(format!("`{}` is already declared", c.name));
         }
         let id = self.consts.len() as u32;
         self.names.insert(c.name.clone(), id);
@@ -665,12 +665,12 @@ impl Env {
             let mut tc = Tc::new(self, lparams.len() as u32);
             let s = tc.ensure_type(&ty)?;
             if is_thm && !level_is_zero(&s) {
-                return Err(format!("o tipo do teorema `{}` não é uma proposição", name));
+                return Err(format!("the type of theorem `{}` is not a proposition", name));
             }
             let vt = tc.infer(&val, false)?;
             if !tc.is_def_eq(&vt, &ty) {
                 return Err(format!(
-                    "o valor de `{}` tem tipo\n  {}\nmas era esperado\n  {}",
+                    "the value of `{}` has type\n  {}\nbut is expected to have type\n  {}",
                     name,
                     self.show(&vt),
                     self.show(&ty)
@@ -686,8 +686,8 @@ impl Env {
         self.push(Const { name: name.to_string(), lparams, ty, kind })
     }
 
-    // Um tipo indutivo (não mútuo, não aninhado). `ty` = Π params, Π índices, Sort l; cada construtor tem tipo
-    // Π params, Π campos, I params índices. Gera I, os construtores, I.rec e I.casesOn.
+    // An inductive type (not mutual, not nested). `ty` = Π params, Π indices, Sort l; each constructor has type
+    // Π params, Π fields, I params indices. Generates I, the constructors, I.rec and I.casesOn.
     pub fn add_inductive(
         &mut self,
         name: &str,
@@ -701,7 +701,7 @@ impl Env {
         let ind_id = self.consts.len() as u32;
         let first_ctor = ind_id + 1;
         let rec_id = first_ctor + ctors.len() as u32;
-        // Pré-registra o indutivo para que os tipos dos construtores possam checar.
+        // Pre-registers the inductive so the constructor types can be checked.
         let ctor_ids: Vec<u32> = {
             let mut v = Vec::new();
             let mut i = 0;
@@ -717,7 +717,7 @@ impl Env {
         }
         let nindices;
         {
-            // conta índices e acha o universo
+            // count indices and find the universe
             let mut cur = ty.clone();
             let mut n = 0;
             loop {
@@ -729,7 +729,7 @@ impl Env {
                 n += 1;
             }
             if n < nparams {
-                return Err(format!("`{}` tem menos binders que parâmetros", name));
+                return Err(format!("`{}` has fewer binders than parameters", name));
             }
             nindices = n - nparams;
         }
@@ -739,8 +739,8 @@ impl Env {
             ty: ty.clone(),
             kind: Kind::Ind(nparams, nindices, ctor_ids.clone()),
         })?;
-        // construtores (checados com o indutivo já no ambiente)
-        let mut infos: Vec<(usize, Vec<bool>)> = Vec::new(); // nfields, recursivo?
+        // constructors (checked with the inductive already in the environment)
+        let mut infos: Vec<(usize, Vec<bool>)> = Vec::new(); // nfields, recursive?
         let mut idx = 0;
         for (cname, cty) in &ctors {
             if check {
@@ -769,13 +769,13 @@ impl Env {
             ty: rec_ty.clone(),
             kind: Kind::Rec(ind_id, nparams, nindices, nminors, rules),
         })?;
-        // casesOn: motive, índices, alvo, menores sem hipóteses de indução
+        // casesOn: motive, indices, major, minors without induction hypotheses
         let (cty, cval) = self.build_cases_on(ind_id, rec_id, nparams, nindices, &infos, &rec_ty, elim_large);
         self.add_defn(&format!("{}.casesOn", name), rec_lparams, cty, cval, false, check)?;
         Ok(())
     }
 
-    // Abre os binders de um tipo de construtor e devolve (nº de campos, quais são recursivos).
+    // Opens the binders of a constructor type and returns (number of fields, which ones are recursive).
     fn ctor_shape(
         &self,
         name: &str,
@@ -805,17 +805,17 @@ impl Env {
                             ind_cur = pb.clone();
                             r
                         }
-                        _ => return Err(format!("parâmetros inconsistentes em `{}`", name)),
+                        _ => return Err(format!("inconsistent parameters in `{}`", name)),
                     };
                     if !expr_eq(&pd, &d) {
-                        return Err(format!("os parâmetros de um construtor de `{}` não batem", name));
+                        return Err(format!("the parameters of a constructor of `{}` do not match", name));
                     }
                 }
             } else {
-                // campo: recursivo se for I ...; senão não pode mencionar I (positividade estrita)
+                // field: recursive if it is I ...; otherwise it must not mention I (strict positivity)
                 let is_rec = head_const(&d) == Some(ind);
                 if !is_rec && mentions_const(&d, ind) {
-                    return Err(format!("`{}` ocorre de forma não positiva num construtor", name));
+                    return Err(format!("`{}` occurs non-positively in a constructor", name));
                 }
                 recs.push(is_rec);
             }
@@ -825,11 +825,11 @@ impl Env {
             i += 1;
         }
         if i < nparams {
-            return Err(format!("construtor de `{}` com poucos parâmetros", name));
+            return Err(format!("constructor of `{}` has too few parameters", name));
         }
         let res = instantiate(&cur, &tc.fvar_exprs(&fvs));
         if head_const(&res) != Some(ind) {
-            return Err(format!("um construtor de `{}` não devolve `{}`", name, name));
+            return Err(format!("a constructor of `{}` does not return `{}`", name, name));
         }
         if check {
             let (_, args) = spine(&res);
@@ -837,7 +837,7 @@ impl Env {
             while j < nparams {
                 match &args[j].k {
                     K::FVar(x) if *x == fvs[j] => {}
-                    _ => return Err(format!("um construtor de `{}` muda um parâmetro", name)),
+                    _ => return Err(format!("a constructor of `{}` changes a parameter", name)),
                 }
                 j += 1;
             }
@@ -859,13 +859,13 @@ impl Env {
         rec_id: u32,
     ) -> Result<(Vec<String>, E, Vec<RecRule>, bool), String> {
         let nl = lparams.len();
-        // universo do indutivo
+        // universe of the inductive
         let mut cur = ind_ty.clone();
         let mut tc = Tc::new(self, nl as u32 + 1);
         let mut pfv: Vec<u32> = Vec::new();
         let mut ifv_types: Vec<E> = Vec::new();
         let mut k = 0;
-        // Níveis do indutivo dentro do recursor: Param(i) vira Param(i+1) se houver o nível do motivo.
+        // Inductive's levels inside the recursor: Param(i) becomes Param(i+1) if there is a motive level.
         let shift: Vec<Level> = {
             let mut v = Vec::new();
             let mut i = 0;
@@ -890,17 +890,17 @@ impl Env {
                     cur = b;
                     k += 1;
                     if k == nparams {
-                        // os índices são abertos depois, por motivo
+                        // the indices are opened later, by the motive
                     }
                 }
                 K::Sort(l) => {
                     ind_sort = l.clone();
                     break;
                 }
-                _ => return Err(format!("o tipo de `{}` não termina em Sort", name)),
+                _ => return Err(format!("the type of `{}` does not end in Sort", name)),
             }
         }
-        // Eliminação grande?
+        // Large elimination?
         let mut elim_large = level_never_zero(&ind_sort);
         if !elim_large {
             if ctors.is_empty() {
@@ -925,7 +925,7 @@ impl Env {
             (lparams.to_vec(), Level::Zero, v)
         };
         if !elim_large {
-            // sem nível do motivo: refaz os parâmetros sem deslocar
+            // no motive level: rebuild the parameters without shifting
             tc = Tc::new(self, nl as u32);
             pfv.clear();
             let mut cur2 = ind_ty.clone();
@@ -945,7 +945,7 @@ impl Env {
         let ind_c = mk_const(ind, Rc::new(ind_levels.clone()));
         let params_e = tc.fvar_exprs(&pfv);
         let ind_app_params = mk_app_n(&ind_c, &params_e);
-        // índices do tipo, instanciados com os params
+        // the type's indices, instantiated with the params
         let mut ind_rest = ind_ty.clone();
         let mut j = 0;
         while j < nparams {
@@ -957,7 +957,7 @@ impl Env {
             j += 1;
         }
         let ind_rest = inst_lparams(&instantiate(&ind_rest, &params_e), &ind_levels);
-        // motivo: Π índices, Π (x : I params índices), Sort elim
+        // motive: Π indices, Π (x : I params indices), Sort elim
         let motive_ty = {
             let mut ifs: Vec<u32> = Vec::new();
             let mut cur = ind_rest.clone();
@@ -980,14 +980,14 @@ impl Env {
         };
         let motive = tc.new_fvar(motive_ty);
         let motive_e = mk_fvar(motive);
-        // menores
+        // minors
         let mut minors: Vec<u32> = Vec::new();
-        let mut rule_parts: Vec<(Vec<u32>, E)> = Vec::new(); // (campos, corpo) por construtor
+        let mut rule_parts: Vec<(Vec<u32>, E)> = Vec::new(); // (fields, body) per constructor
         let mut ci = 0;
         while ci < ctors.len() {
             let cty = inst_lparams(&ctors[ci].1, &ind_levels);
             let ctor_c = mk_const(rec_id - ctors.len() as u32 + ci as u32, Rc::new(ind_levels.clone()));
-            // instancia params
+            // instantiate params
             let mut cur = cty.clone();
             let mut j = 0;
             while j < nparams {
@@ -1042,7 +1042,7 @@ impl Env {
             rule_parts.push((fields, mk_fvar(m)));
             ci += 1;
         }
-        // índices e alvo
+        // indices and major
         let mut ifs: Vec<u32> = Vec::new();
         let mut cur = ind_rest.clone();
         let mut t = 0;
@@ -1071,7 +1071,7 @@ impl Env {
         }
         all.push(major);
         let rec_ty = tc.mk_pi_fvars(&all, &concl);
-        // regras: λ params motive minors campos, minor campos (rec params motive minors idx campo)...
+        // rules: λ params motive minors fields, minor fields (rec params motive minors idx field)...
         let rec_levels: Vec<Level> = {
             let mut v = Vec::new();
             let mut i = 0;
@@ -1120,8 +1120,8 @@ impl Env {
         Ok((rec_lparams, rec_ty, rules, elim_large))
     }
 
-    // Uma proposição de um só construtor elimina para qualquer universo se cada campo for prova ou aparecer
-    // nos índices do resultado.
+    // A single-constructor proposition eliminates into any universe if every field is a proof or appears
+    // in the result's indices.
     fn prop_ctor_allows_large(&self, cty: &E, nparams: usize) -> bool {
         let mut tc = Tc::new(self, 64);
         let mut fvs: Vec<u32> = Vec::new();
@@ -1168,7 +1168,7 @@ impl Env {
         true
     }
 
-    // casesOn params motive índices alvo menores := rec params motive (λ campos ihs, menor campos) índices alvo
+    // casesOn params motive indices major minors := rec params motive (λ fields ihs, minor fields) indices major
     fn build_cases_on(
         &self,
         _ind: u32,
@@ -1181,7 +1181,7 @@ impl Env {
     ) -> (E, E) {
         let nminors = infos.len();
         let mut tc = Tc::new(self, 64);
-        // abre o tipo do recursor
+        // open the recursor's type
         let mut fvs: Vec<u32> = Vec::new();
         let mut cur = rec_ty.clone();
         loop {
@@ -1200,13 +1200,13 @@ impl Env {
         let rec_minors: Vec<u32> = fvs[nparams + 1..nparams + 1 + nminors].to_vec();
         let idx_major: Vec<u32> = fvs[nparams + 1 + nminors..].to_vec();
         let _ = nindices;
-        // menores do casesOn: o tipo do menor do rec sem as hipóteses de indução
+        // casesOn minors: the type of the rec minor without the induction hypotheses
         let mut cminors: Vec<u32> = Vec::new();
         let mut lam_minors: Vec<E> = Vec::new();
         let mut ci = 0;
         while ci < nminors {
             let mty = tc.lctx[rec_minors[ci] as usize].clone();
-            // abre campos e ihs
+            // open fields and ihs
             let nf = infos[ci].0;
             let mut nih = 0;
             for r in &infos[ci].1 {
@@ -1233,7 +1233,7 @@ impl Env {
             let cm_ty = tc.mk_pi_fvars(&fields, &concl_m);
             let cm = tc.new_fvar(cm_ty);
             cminors.push(cm);
-            // λ campos ihs, cm campos
+            // λ fields ihs, cm fields
             let body = mk_app_n(&mk_fvar(cm), &tc.fvar_exprs(&fields));
             lam_minors.push(tc.mk_lam_fvars(&ffs, &body));
             ci += 1;
@@ -1364,7 +1364,7 @@ impl Env {
     }
 }
 
-// ----------------------------------------------------------------------------------- checador de tipos
+// ----------------------------------------------------------------------------------- type checker
 
 pub struct Tc<'a> {
     pub env: &'a Env,
@@ -1377,8 +1377,8 @@ pub struct Tc<'a> {
     lp_cache: HashMap<(u32, u32), Vec<(Rc<Vec<Level>>, E)>>,
 }
 
-// Chave de cache estrutural (como os `expr_map` do kernel do Lean): termos iguais compartilham o resultado mesmo
-// quando foram construídos separadamente, o que memoiza a avaliação dos `brecOn`.
+// Structural cache key (like the Lean kernel's `expr_map`): equal terms share the result even when they
+// were built separately, which memoizes the evaluation of `brecOn`s.
 #[derive(Clone)]
 pub struct EKey(pub E);
 
@@ -1396,7 +1396,7 @@ impl std::hash::Hash for EKey {
     }
 }
 
-// Os termos já carregam um hash bom; o mapa só precisa repassá-lo (o SipHash padrão custa caro aqui).
+// Terms already carry a good hash; the map only needs to pass it through (the default SipHash is expensive here).
 #[derive(Default)]
 pub struct KeyHasher(u64);
 
@@ -1495,7 +1495,7 @@ impl<'a> Tc<'a> {
         mk_app_n(&r, &args[n..])
     }
 
-    // `proj i (C params campos)` ~> campo i
+    // `proj i (C params fields)` ~> field i
     fn reduce_proj(&mut self, e: &E) -> Option<E> {
         let (i, x) = match &e.k {
             K::Proj(_, i, x) => (*i as usize, x.clone()),
@@ -1606,7 +1606,7 @@ impl<'a> Tc<'a> {
         Some(self.beta(&rhs, &new_args))
     }
 
-    // Operações em literais Nat, como as que o kernel do Lean faz com GMP.
+    // Operations on Nat literals, like the ones the Lean kernel does with GMP.
     fn reduce_nat_e(&mut self, e: &E) -> Option<E> {
         if !matches!(e.k, K::App(_, _)) {
             return None;
@@ -1650,7 +1650,7 @@ impl<'a> Tc<'a> {
         Some(r)
     }
 
-    // O valor de `e` como literal, se a forma normal fraca for um literal ou `Nat.zero` (como `is_nat_lit_ext`).
+    // The value of `e` as a literal, if its weak head normal form is a literal or `Nat.zero` (like `is_nat_lit_ext`).
     fn whnf_lit(&mut self, e: &E) -> Option<Nat> {
         let w = self.whnf(e);
         match &w.k {
@@ -1664,8 +1664,8 @@ impl<'a> Tc<'a> {
         mk_const0(if b { self.env.bool_true } else { self.env.bool_false })
     }
 
-    // O corpo de uma constante com os universos instanciados, memoizado: os polimórficos (HAdd.hAdd.{0,0,0},
-    // ite.{1}, List.rec...) são desdobrados milhões de vezes com os mesmos níveis.
+    // A constant's body with its universes instantiated, memoized: polymorphic ones (HAdd.hAdd.{0,0,0},
+    // ite.{1}, List.rec...) are unfolded millions of times with the same levels.
     fn inst_val(&mut self, c: u32, slot: u32, ls: &Rc<Vec<Level>>, v: &E) -> E {
         if ls.is_empty() || !v.lp {
             return v.clone();
@@ -1718,7 +1718,7 @@ impl<'a> Tc<'a> {
         let r = loop {
             let t1 = self.whnf_core(&t);
             if !matches!(t1.k, K::App(_, _) | K::Const(_, _)) {
-                break t1; // nem operação de Nat nem constante para desdobrar
+                break t1; // neither a Nat operation nor a constant to unfold
             }
             let (f, args) = spine(&t1);
             if let Some(v) = self.reduce_nat(&f, &args) {
@@ -1733,17 +1733,17 @@ impl<'a> Tc<'a> {
         r
     }
 
-    // ----------------------------------------------------------------------------------- inferência
+    // ----------------------------------------------------------------------------------- inference
 
     pub fn ensure_sort_of(&mut self, t: &E) -> Result<Level, String> {
         let w = self.whnf(t);
         match &w.k {
             K::Sort(l) => Ok(l.clone()),
-            _ => Err(format!("esperava um tipo, mas tem `{}`", self.env.show(t))),
+            _ => Err(format!("expected a type, but got `{}`", self.env.show(t))),
         }
     }
 
-    // Checa que `t` é um tipo e devolve seu universo.
+    // Checks that `t` is a type and returns its universe.
     pub fn ensure_type(&mut self, t: &E) -> Result<Level, String> {
         let s = self.infer(t, false)?;
         self.ensure_sort_of(&s)
@@ -1757,11 +1757,11 @@ impl<'a> Tc<'a> {
             }
         }
         let r = match &e.k {
-            K::BVar(_) => return Err("variável ligada solta (bug do elaborador)".to_string()),
+            K::BVar(_) => return Err("loose bound variable (elaborator bug)".to_string()),
             K::FVar(i) => self.lctx[*i as usize].clone(),
             K::Sort(l) => {
                 if lnparams(l) > self.nlparams && !only {
-                    return Err("parâmetro de universo fora de escopo".to_string());
+                    return Err("universe parameter out of scope".to_string());
                 }
                 mk_sort(lsucc(l))
             }
@@ -1769,7 +1769,7 @@ impl<'a> Tc<'a> {
                 let info = &self.env.consts[*c as usize];
                 if info.lparams.len() != ls.len() {
                     return Err(format!(
-                        "`{}` espera {} universos e recebeu {}",
+                        "`{}` expects {} universes but got {}",
                         info.name,
                         info.lparams.len(),
                         ls.len()
@@ -1787,7 +1787,7 @@ impl<'a> Tc<'a> {
                     self.ensure_type(t)?;
                     let vt = self.infer(v, false)?;
                     if !self.is_def_eq(&vt, t) {
-                        return Err("o valor do `let` não tem o tipo declarado".to_string());
+                        return Err("the `let` value does not have the declared type".to_string());
                     }
                 }
                 let body = instantiate1(b, v);
@@ -1809,21 +1809,21 @@ impl<'a> Tc<'a> {
         let (f, args) = spine(&xt);
         let ls = match &f.k {
             K::Const(c, ls) if *c == st => ls.clone(),
-            _ => return Err(format!("projeção de algo que não é `{}`", env.consts[st as usize].name)),
+            _ => return Err(format!("projection of something that is not `{}`", env.consts[st as usize].name)),
         };
         let (np, ctor) = match &env.consts[st as usize].kind {
             Kind::Ind(np, 0, cs) if cs.len() == 1 => (*np, cs[0]),
-            _ => return Err(format!("`{}` não é uma estrutura", env.consts[st as usize].name)),
+            _ => return Err(format!("`{}` is not a structure", env.consts[st as usize].name)),
         };
         if args.len() != np {
-            return Err("projeção com parâmetros errados".to_string());
+            return Err("projection with wrong parameters".to_string());
         }
         let mut t = inst_lparams(&env.consts[ctor as usize].ty, &ls);
         let mut k = 0;
         while k < np {
             t = match &t.k {
                 K::Pi(_, b) => instantiate1(b, &args[k]),
-                _ => return Err("construtor mal formado".to_string()),
+                _ => return Err("malformed constructor".to_string()),
             };
             k += 1;
         }
@@ -1831,15 +1831,15 @@ impl<'a> Tc<'a> {
         while j < i {
             t = match &t.k {
                 K::Pi(_, b) => instantiate1(b, &mk_proj(st, j, x.clone())),
-                _ => return Err("índice de projeção grande demais".to_string()),
+                _ => return Err("projection index too large".to_string()),
             };
             j += 1;
         }
         let ft = match &t.k {
             K::Pi(d, _) => d.clone(),
-            _ => return Err("índice de projeção grande demais".to_string()),
+            _ => return Err("projection index too large".to_string()),
         };
-        // De uma prova (estrutura em Prop) só se projetam provas.
+        // From a proof (a structure in Prop) only proofs can be projected.
         if !only {
             let s = self.infer(&xt, true)?;
             if let K::Sort(l) = &self.whnf(&s).k {
@@ -1847,7 +1847,7 @@ impl<'a> Tc<'a> {
                     let fs = self.infer(&ft, true)?;
                     let is_prop = matches!(&self.whnf(&fs).k, K::Sort(l2) if level_is_zero(l2));
                     if !is_prop {
-                        return Err("projeção de um dado a partir de uma prova".to_string());
+                        return Err("projection of data out of a proof".to_string());
                     }
                 }
             }
@@ -1867,7 +1867,7 @@ impl<'a> Tc<'a> {
                 K::Pi(d, b) => (d.clone(), b.clone()),
                 _ => {
                     return Err(format!(
-                        "aplicação de algo que não é função: `{}` tem tipo `{}`",
+                        "application of a non-function: `{}` has type `{}`",
                         self.env.show(&f),
                         self.env.show(&ft)
                     ))
@@ -1877,7 +1877,7 @@ impl<'a> Tc<'a> {
                 let at = self.infer(a, false)?;
                 if !self.is_def_eq(&at, &d) {
                     return Err(format!(
-                        "argumento com tipo errado em `{}`:\n  `{}` tem tipo\n  {}\nmas era esperado\n  {}",
+                        "argument with wrong type in `{}`:\n  `{}` has type\n  {}\nbut is expected to have type\n  {}",
                         self.env.show(&f),
                         self.env.show(a),
                         self.env.show(&at),
@@ -1938,7 +1938,7 @@ impl<'a> Tc<'a> {
         Ok(mk_sort(l))
     }
 
-    // ----------------------------------------------------------------------------- igualdade definicional
+    // ----------------------------------------------------------------------------- definitional equality
 
     pub fn is_def_eq(&mut self, a: &E, b: &E) -> bool {
         if expr_eq(a, b) {
@@ -1965,8 +1965,8 @@ impl<'a> Tc<'a> {
         r
     }
 
-    // Vale tentar a máquina call-by-need (machine.rs)? Os dois lados fechados, e um deles com cara de dado (um
-    // literal ou um construtor aplicado), como em `decide p =?= true`.
+    // Is it worth trying the call-by-need machine (machine.rs)? Both sides closed, and one of them looking like data (a
+    // literal or an applied constructor), as in `decide p =?= true`.
     fn closed_data(&self, a: &E, b: &E) -> bool {
         let closed = |e: &E| e.lbr == 0 && !e.fv && !e.lp;
         let data = |e: &E| match &e.k {
@@ -2042,7 +2042,7 @@ impl<'a> Tc<'a> {
         if let Some(r) = self.quick(a, b) {
             return r;
         }
-        // irrelevância de provas
+        // proof irrelevance
         if let Some(ta) = self.is_proof(a) {
             if let Some(tb) = self.is_proof(b) {
                 return self.is_def_eq(&ta, &tb);
@@ -2121,7 +2121,7 @@ impl<'a> Tc<'a> {
         self.def_eq_whnf(&a, &b)
     }
 
-    // Mesma constante na cabeça: compara universos e argumentos sem desdobrar.
+    // Same head constant: compare universes and arguments without unfolding.
     fn same_head_args(&mut self, a: &E, b: &E) -> bool {
         let (fa, xa) = spine(a);
         let (fb, xb) = spine(b);
@@ -2154,7 +2154,7 @@ impl<'a> Tc<'a> {
     }
 
     fn def_eq_whnf(&mut self, a: &E, b: &E) -> bool {
-        // literais contra construtores de Nat
+        // literals against Nat constructors
         if let K::Lit(n) = &a.k {
             if head_const(b) == Some(self.env.nat_succ) || head_const(b) == Some(self.env.nat_zero) {
                 let c = self.nat_lit_to_ctor(n);

@@ -1,4 +1,4 @@
--- tem de ser rejeitado (caminho rápido da máquina e o kernel)
+-- must be rejected (by both the machine fast path and the kernel)
 def count : Nat → Nat := fun (n : Nat) =>
   Nat.rec.{1} (fun (x : Nat) => Nat) 0 (fun (k : Nat) (ih : Nat) => Nat.succ ih) n
 theorem bad : Eq.{1} Nat (Nat.sub 5 7) 1 := Eq.refl.{1} Nat 1

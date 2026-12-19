@@ -1,17 +1,17 @@
-// lll (lean-like-language): um subconjunto do Lean 4, escrito em Rattle (dialeto Rust).
+// lll (lean-like-language): a subset of Lean 4, written in Rattle (a Rust dialect).
 //
-// Pipeline, como no Lean: léxico -> parser -> elaborador (tipos, casamento de padrões para casesOn, recursão
-// estrutural para brecOn, `decide` para of_decide_eq_true) -> kernel de tipos dependentes, que checa cada definição
-// e cada prova -> compilação para IR -> interpretador (`lll run`, como `lean --run`).
+// Pipeline, as in Lean: lexer -> parser -> elaborator (types, pattern matching to casesOn, structural recursion
+// to brecOn, `decide` to of_decide_eq_true) -> dependent type kernel, which checks every definition and every
+// proof -> compilation to IR -> interpreter (`lll run`, like `lean --run`).
 //
-// Uso: lll check ARQUIVO [--no-proofs]   elabora e checa tudo no kernel (sem os teoremas com --no-proofs)
-//      lll run ARQUIVO                   checa como `lean --run` (inclusive os teoremas) e executa `main`
-//      lll c ARQUIVO SAIDA.c             checa tudo (com as provas, como `lean -c`) e gera C para o `lllc`
-//      lll prelude                       só checa o prelúdio
-//      lll core ARQUIVO                  checa declarações na sintaxe core, depois do prelúdio
+// Usage: lll check FILE [--no-proofs]   elaborates and checks everything in the kernel (without theorems with --no-proofs)
+//        lll run FILE                   checks like `lean --run` (theorems included) and runs `main`
+//        lll c FILE OUT.c               checks everything (with proofs, like `lean -c`) and emits C for `lllc`
+//        lll prelude                    only checks the prelude
+//        lll core FILE                  checks declarations in core syntax, after the prelude
 //
-// O subconjunto: `def` com parâmetros e equações (`| p, q => e`), `theorem nome : a = b := by decide [+kernel]
-// | by rfl | rfl`, os tipos Nat, Bool, List T e IO Unit, `if`, `match`, `do` com `IO.println (toString e)`.
+// The subset: `def` with parameters and equations (`| p, q => e`), `theorem name : a = b := by decide [+kernel]
+// | by rfl | rfl`, the types Nat, Bool, List T and IO Unit, `if`, `match`, `do` with `IO.println (toString e)`.
 
 mod codegen;
 mod elab;
@@ -33,7 +33,7 @@ fn load_prelude() -> Result<kernel::Env, String> {
     Ok(env)
 }
 
-// Elabora e checa as declarações na ordem do arquivo; devolve quantas definições e teoremas passaram.
+// Elaborates and checks the declarations in file order; returns how many definitions and theorems passed.
 fn check(prog: &syntax::Program, proofs: bool) -> Result<(usize, usize), String> {
     let mut env = load_prelude()?;
     let mut el = elab::Elab::new(&mut env)?;
@@ -59,31 +59,31 @@ fn parse(src: &str) -> Result<syntax::Program, String> {
     parser.program()
 }
 
-// `lll c`: o kernel checa tudo (inclusive os teoremas) antes de qualquer código ser gerado.
+// `lll c`: the kernel checks everything (theorems included) before any code is emitted.
 fn emit_c(src: &str, out: &str) -> Result<(), String> {
     let prog = parse(src)?;
     check(&prog, true)?;
     let c = codegen::emit(&prog)?;
-    std::fs::write(out, c.as_bytes()).map_err(|_| format!("não consegui escrever {}", out))
+    std::fs::write(out, c.as_bytes()).map_err(|_| format!("could not write {}", out))
 }
 
 fn drive(mode: &str, src: &str, no_proofs: bool) -> Result<(), String> {
     let prog = parse(src)?;
     if mode == "check" {
         let (d, t) = check(&prog, !no_proofs)?;
-        println!("ok: {} definições checadas, {} teoremas provados", d, t);
+        println!("ok: {} definitions checked, {} theorems proved", d, t);
         Ok(())
     } else if mode == "run" {
         check(&prog, true)?;
         let ir = interp::compile(&prog)?;
         interp::run_main(&prog, &ir)
     } else {
-        Err(format!("modo desconhecido `{}`", mode))
+        Err(format!("unknown mode `{}`", mode))
     }
 }
 
 fn fail(e: String) -> ! {
-    eprintln!("erro: {}", e);
+    eprintln!("error: {}", e);
     std::process::exit(1);
 }
 
@@ -91,29 +91,29 @@ fn main() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 && args[1].as_str() == "prelude" {
         match load_prelude() {
-            Ok(env) => println!("ok: prelúdio com {} constantes", env.consts.len()),
+            Ok(env) => println!("ok: prelude with {} constants", env.consts.len()),
             Err(e) => fail(e),
         }
         return;
     }
     if args.len() < 3 {
-        eprintln!("uso: lll check|run ARQUIVO [--no-proofs] | lll c ARQUIVO SAIDA.c | lll core ARQUIVO | lll prelude");
+        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll prelude");
         std::process::exit(2);
     }
     let src = match std::fs::read_to_string(args[2].as_str()) {
         Ok(s) => s,
-        Err(_) => fail(format!("não consegui ler {}", args[2])),
+        Err(_) => fail(format!("could not read {}", args[2])),
     };
     if args[1].as_str() == "core" {
         match load_prelude().and_then(|mut env| kparse::load(&mut env, src.as_str()).map(|_| env)) {
-            Ok(env) => println!("ok: {} constantes", env.consts.len()),
+            Ok(env) => println!("ok: {} constants", env.consts.len()),
             Err(e) => fail(e),
         }
         return;
     }
     if args[1].as_str() == "c" {
         if args.len() != 4 {
-            fail("uso: lll c ARQUIVO SAIDA.c".to_string());
+            fail("usage: lll c FILE OUT.c".to_string());
         }
         if let Err(e) = emit_c(src.as_str(), args[3].as_str()) {
             fail(e);

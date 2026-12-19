@@ -1,12 +1,12 @@
-// Elaborador: traduz a AST de superfície para termos do kernel, como o elaborador do Lean 4.
+// Elaborator: translates the surface AST into kernel terms, like the Lean 4 elaborator.
 //
-// - Os operadores passam pelas mesmas classes do Lean (`a + b` vira HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat)
-//   a b, `a == b` vira BEq.beq com instBEqOfDecidableEq, `if` vira ite com a instância Decidable).
-// - O casamento de padrões vira árvores de casesOn (a compilação de Maranget, coluna a coluna).
-// - A recursão vira brecOn: as chamadas recursivas são projeções do `below`, o que só existe para subtermos
-//   estruturais. Se nenhum argumento serve, a definição é rejeitada (o lll não tem recursão bem fundada).
-// - Um teorema `a = b := by decide` vira of_decide_eq_true P inst (Eq.refl true), e o kernel avalia `decide`.
-// Cada definição elaborada passa pelo kernel antes da próxima.
+// - Operators go through the same classes as in Lean (`a + b` becomes HAdd.hAdd Nat Nat Nat (instHAdd Nat instAddNat)
+//   a b, `a == b` becomes BEq.beq with instBEqOfDecidableEq, `if` becomes ite with the Decidable instance).
+// - Pattern matching becomes casesOn trees (Maranget's compilation, column by column).
+// - Recursion becomes brecOn: recursive calls are projections of `below`, which only exist for structural
+//   subterms. If no argument works, the definition is rejected (lll has no well-founded recursion).
+// - A theorem `a = b := by decide` becomes of_decide_eq_true P inst (Eq.refl true), and the kernel evaluates `decide`.
+// Each elaborated definition goes through the kernel before the next one.
 
 use crate::kernel::{abstract_fvars, lnum, mk_app, mk_app_n, mk_const, mk_const0, mk_fvar, mk_lam, mk_lit, mk_pi, mk_proj, Env, Level, E, K};
 use crate::nat::Nat;
@@ -14,7 +14,7 @@ use crate::syntax::*;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-// Constantes do prelúdio que o elaborador usa.
+// Prelude constants used by the elaborator.
 struct Ids {
     nat: u32,
     bool_: u32,
@@ -65,7 +65,7 @@ struct Ids {
 fn id(env: &Env, name: &str) -> Result<u32, String> {
     match env.find(name) {
         Some(c) => Ok(c),
-        None => Err(format!("o prelúdio não define `{}`", name)),
+        None => Err(format!("the prelude does not define `{}`", name)),
     }
 }
 
@@ -167,15 +167,15 @@ struct Local {
     term: E,
 }
 
-// A recursão estrutural em andamento.
+// The structural recursion in progress.
 struct Rec {
     name: String,
     nparams: usize,
-    fixed: Vec<(usize, u32)>, // (posição, fvar) dos parâmetros fixos
+    fixed: Vec<(usize, u32)>, // (position, fvar) of the fixed parameters
     rec_pos: usize,
-    varying: Vec<usize>, // posições que entram no motivo (exceto a recursiva)
+    varying: Vec<usize>, // positions that go into the motive (except the recursive one)
     motive: E,
-    elem: Option<E>, // tipo dos elementos, se a recursão for sobre uma lista
+    elem: Option<E>, // element type, if recursing over a list
 }
 
 pub struct Elab<'a> {
@@ -185,10 +185,10 @@ pub struct Elab<'a> {
     fvty: Vec<E>,
     locals: Vec<Local>,
     rec: Option<Rec>,
-    rec_result: HashMap<u32, E>, // fvar estrutural -> resultado da chamada recursiva sobre ele
-    below_of: HashMap<u32, E>,   // fvar estrutural -> seu `below`
-    parent: HashMap<u32, u32>,   // n -> m quando m = succ n
-    rec_sig: (Vec<Ty>, Ty),      // parâmetros e retorno da função recursiva em elaboração
+    rec_result: HashMap<u32, E>, // structural fvar -> result of the recursive call on it
+    below_of: HashMap<u32, E>,   // structural fvar -> its `below`
+    parent: HashMap<u32, u32>,   // n -> m when m = succ n
+    rec_sig: (Vec<Ty>, Ty),      // parameters and return type of the recursive function being elaborated
     nonstructural: bool,
 }
 
@@ -210,7 +210,7 @@ impl<'a> Elab<'a> {
         })
     }
 
-    // ------------------------------------------------------------------------------------- tipos
+    // -------------------------------------------------------------------------------- types
 
     fn kty(&self, t: &Ty) -> E {
         match t {
@@ -259,15 +259,15 @@ impl<'a> Elab<'a> {
         None
     }
 
-    // ------------------------------------------------------------------------------------- declarações
+    // ------------------------------------------------------------------------- declarations
 
     pub fn def(&mut self, f: &Func) -> Result<(), String> {
-        let ctx = format!("em `{}` (linha {})", f.name, f.line);
+        let ctx = format!("in `{}` (line {})", f.name, f.line);
         if self.sigs.contains_key(f.name.as_str()) || self.env.find(f.name.as_str()).is_some() {
-            return Err(format!("{}: `{}` já foi definida", ctx, f.name));
+            return Err(format!("{}: `{}` is already defined", ctx, f.name));
         }
         if f.name.as_str() == "main" && (!f.params.is_empty() || f.ret != Ty::Io) {
-            return Err(format!("{}: `main` precisa ter tipo IO Unit", ctx));
+            return Err(format!("{}: `main` must have type IO Unit", ctx));
         }
         let mut fty = self.kty(&f.ret);
         let mut k = f.params.len();
@@ -284,7 +284,7 @@ impl<'a> Elab<'a> {
         };
         let c = match self.env.add_defn(f.name.as_str(), Vec::new(), fty, val, false, true) {
             Ok(c) => c,
-            Err(e) => return Err(format!("{}: o kernel rejeitou a definição: {}", ctx, e)),
+            Err(e) => return Err(format!("{}: the kernel rejected the definition: {}", ctx, e)),
         };
         let ptys: Vec<Ty> = f.params.iter().map(|p| p.1.clone()).collect();
         self.sigs.insert(f.name.clone(), (ptys, f.ret.clone(), c));
@@ -305,7 +305,7 @@ impl<'a> Elab<'a> {
 
     fn recursive(&mut self, f: &Func, calls: &[&Vec<Expr>]) -> Result<E, String> {
         let n = f.params.len();
-        // Prefixo fixo: os parâmetros nomeados que toda chamada recursiva repassa sem mudar.
+        // Fixed prefix: the named parameters that every recursive call passes through unchanged.
         let mut fixed = 0;
         while fixed < n && !f.params[fixed].0.starts_with('#') {
             let name = f.params[fixed].0.as_str();
@@ -336,10 +336,10 @@ impl<'a> Elab<'a> {
             pos += 1;
         }
         if last.is_empty() {
-            last = "nenhum argumento é um Nat ou uma List".to_string();
+            last = "no argument is a Nat or a List".to_string();
         }
         Err(format!(
-            "não consegui mostrar que `{}` termina por recursão estrutural ({}); o lll não tem recursão bem fundada",
+            "could not show that `{}` terminates by structural recursion ({}); lll has no well-founded recursion",
             f.name, last
         ))
     }
@@ -373,7 +373,7 @@ impl<'a> Elab<'a> {
             Ty::List(e) => Some(self.kty(e)),
             _ => None,
         };
-        // motive := fun (_ : T) => Π varying, R   (não dependente)
+        // motive := fun (_ : T) => Π varying, R   (non-dependent)
         let mut mbody = self.kty(&f.ret);
         let mut k = varying.len();
         while k > 0 {
@@ -381,7 +381,7 @@ impl<'a> Elab<'a> {
             mbody = mk_pi(self.kty(&f.params[varying[k]].1), mbody);
         }
         let motive = mk_lam(rec_ty.clone(), mbody);
-        // F := fun (y : T) (b : below motive y) (varying...) => corpo
+        // F := fun (y : T) (b : below motive y) (varying...) => body
         let y = self.new_fv(rec_ty);
         let bty = self.below(&motive, &elem, mk_fvar(y));
         let b = self.new_fv(bty);
@@ -419,7 +419,7 @@ impl<'a> Elab<'a> {
     }
 
     pub fn theorem(&mut self, t: &Thm) -> Result<(), String> {
-        let ctx = format!("no teorema `{}` (linha {})", t.name, t.line);
+        let ctx = format!("in theorem `{}` (line {})", t.name, t.line);
         self.reset();
         let r = self.theorem_term(t);
         let (stmt, proof) = match r {
@@ -429,8 +429,8 @@ impl<'a> Elab<'a> {
         match self.env.add_defn(t.name.as_str(), Vec::new(), stmt, proof, true, true) {
             Ok(_) => Ok(()),
             Err(e) => {
-                let why = if t.by_rfl { "os dois lados não são iguais por definição" } else { "`decide` avaliou para `false`" };
-                Err(format!("{}: o kernel rejeitou a prova ({}): {}", ctx, why, first_line(&e)))
+                let why = if t.by_rfl { "the two sides are not definitionally equal" } else { "`decide` evaluated to `false`" };
+                Err(format!("{}: the kernel rejected the proof ({}): {}", ctx, why, first_line(&e)))
             }
         }
     }
@@ -446,19 +446,19 @@ impl<'a> Elab<'a> {
         let inst = match ty {
             Ty::Nat => app(c0(self.ids.dec_eq_nat), &[l, r]),
             Ty::Bool => app(c0(self.ids.dec_eq_bool), &[l, r]),
-            _ => return Err(format!("`decide` não sabe decidir igualdade em {}", show_ty(&ty))),
+            _ => return Err(format!("`decide` cannot decide equality on {}", show_ty(&ty))),
         };
         let refl_true = app(cl(self.ids.eq_refl, &[1]), &[c0(self.ids.bool_), c0(self.ids.btrue)]);
         let proof = app(c0(self.ids.of_decide), &[stmt.clone(), inst, refl_true]);
         Ok((stmt, proof))
     }
 
-    // ------------------------------------------------------------------------------------- expressões
+    // -------------------------------------------------------------------------- expressions
 
     fn expect(&self, got: &Ty, want: Option<&Ty>) -> Result<(), String> {
         if let Some(w) = want {
             if w != got {
-                return Err(format!("esperava {}, mas a expressão tem tipo {}", show_ty(w), show_ty(got)));
+                return Err(format!("expected {}, but the expression has type {}", show_ty(w), show_ty(got)));
             }
         }
         Ok(())
@@ -482,7 +482,7 @@ impl<'a> Elab<'a> {
             Expr::Bool(b) => Ok((c0(if *b { self.ids.btrue } else { self.ids.bfalse }), Ty::Bool)),
             Expr::Nil => match want {
                 Some(Ty::List(t)) => Ok((app(cl(self.ids.nil, &[0]), &[self.kty(t)]), Ty::List(t.clone()))),
-                _ => Err("não sei o tipo de `[]` aqui".to_string()),
+                _ => Err("cannot infer the type of `[]` here".to_string()),
             },
             Expr::Cons(h, t) => {
                 let want_elem = match want {
@@ -499,7 +499,7 @@ impl<'a> Elab<'a> {
             Expr::Not(b) => {
                 let (x, t) = self.expr(b, Some(&Ty::Bool))?;
                 if t != Ty::Bool {
-                    return Err(format!("`!` espera Bool, recebeu {}", show_ty(&t)));
+                    return Err(format!("`!` expects Bool, got {}", show_ty(&t)));
                 }
                 Ok((app(c0(self.ids.bnot), &[x]), Ty::Bool))
             }
@@ -512,7 +512,7 @@ impl<'a> Elab<'a> {
             Expr::Match(scruts, arms) => {
                 let ret = match want {
                     Some(w) => w.clone(),
-                    None => return Err("não sei o tipo deste `match`; anote o tipo esperado".to_string()),
+                    None => return Err("cannot infer the type of this `match`; annotate the expected type".to_string()),
                 };
                 let mut occs: Vec<(E, Ty)> = Vec::new();
                 for s in scruts {
@@ -521,7 +521,7 @@ impl<'a> Elab<'a> {
                 let mut rows: Vec<Row> = Vec::new();
                 for arm in arms {
                     if arm.pats.len() != occs.len() {
-                        return Err("número de padrões diferente do número de argumentos".to_string());
+                        return Err("number of patterns differs from the number of arguments".to_string());
                     }
                     let mut pats = Vec::new();
                     for p in &arm.pats {
@@ -537,10 +537,10 @@ impl<'a> Elab<'a> {
                 for s in stmts {
                     terms.push(self.expr(s, Some(&Ty::Io))?.0);
                 }
-                // Lean: `do` usa bind da mônada IO; aqui uma primitiva de sequência.
+                // Lean: `do` uses the IO monad's bind; here, a sequencing primitive.
                 let mut r = match terms.pop() {
                     Some(t) => t,
-                    None => return Err("`do` vazio".to_string()),
+                    None => return Err("empty `do`".to_string()),
                 };
                 while let Some(t) = terms.pop() {
                     r = app(c0(self.ids.io_seq), &[t, r]);
@@ -550,7 +550,7 @@ impl<'a> Elab<'a> {
         }
     }
 
-    // A condição de um `if` como (proposição, instância Decidable), como o Lean a elabora.
+    // The condition of an `if` as (proposition, Decidable instance), as Lean elaborates it.
     fn cond(&mut self, c: &Expr) -> Result<(E, E), String> {
         if let Expr::Bin(op, a, b) = c {
             if let Some((p, inst)) = self.compare(*op, a, b)? {
@@ -562,7 +562,7 @@ impl<'a> Elab<'a> {
         Ok((p, app(c0(self.ids.dec_eq_bool), &[b, c0(self.ids.btrue)])))
     }
 
-    // `a ≤ b` e amigos: a proposição e a instância.
+    // `a ≤ b` and friends: the proposition and the instance.
     fn compare(&mut self, op: Op, a: &Expr, b: &Expr) -> Result<Option<(E, E)>, String> {
         let (rel, dec, swap) = match op {
             Op::Le => (self.ids.nat_le, self.ids.dec_le, false),
@@ -595,7 +595,7 @@ impl<'a> Elab<'a> {
             return Ok((app(f, &[nat.clone(), nat.clone(), nat, inst, x, y]), Ty::Nat));
         }
         if let Some((p, inst)) = self.compare(op, a, b)? {
-            // num contexto booleano, `decide (a ≤ b)`
+            // in a boolean context, `decide (a ≤ b)`
             return Ok((app(c0(self.ids.decide), &[p, inst]), Ty::Bool));
         }
         match op {
@@ -611,27 +611,27 @@ impl<'a> Elab<'a> {
                 let dec = match tx {
                     Ty::Nat => self.ids.dec_eq_nat,
                     Ty::Bool => self.ids.dec_eq_bool,
-                    _ => return Err(format!("`==` não está definido para {}", show_ty(&tx))),
+                    _ => return Err(format!("`==` is not defined for {}", show_ty(&tx))),
                 };
                 let kt = self.kty(&tx);
                 let inst = app(cl(self.ids.beq_inst, &[0]), &[kt.clone(), c0(dec)]);
                 let f = if op == Op::Eq { self.ids.beq } else { self.ids.bne };
                 Ok((app(cl(f, &[0]), &[kt, inst, x, y]), Ty::Bool))
             }
-            _ => Err("`=` só pode aparecer no enunciado de um teorema".to_string()),
+            _ => Err("`=` may only appear in a theorem statement".to_string()),
         }
     }
 
     fn app(&mut self, name: &str, args: &[Expr]) -> Result<(E, Ty), String> {
         if let Some((ty, term)) = self.lookup(name) {
             if !args.is_empty() {
-                return Err(format!("`{}` é uma variável e não pode ser aplicada", name));
+                return Err(format!("`{}` is a variable and cannot be applied", name));
             }
             return Ok((term, ty));
         }
         if name == "toString" || name == "IO.println" {
             if args.len() != 1 {
-                return Err(format!("`{}` recebe um argumento", name));
+                return Err(format!("`{}` takes one argument", name));
             }
             if name == "IO.println" {
                 let (s, _) = self.expr(&args[0], Some(&Ty::Str))?;
@@ -641,7 +641,7 @@ impl<'a> Elab<'a> {
             let f = match t {
                 Ty::Nat => self.ids.nat_repr,
                 Ty::Bool => self.ids.bool_to_string,
-                _ => return Err(format!("`toString` não aceita {}", show_ty(&t))),
+                _ => return Err(format!("`toString` does not accept {}", show_ty(&t))),
             };
             return Ok((app(c0(f), &[v]), Ty::Str));
         }
@@ -650,11 +650,11 @@ impl<'a> Elab<'a> {
         }
         let (ptys, ret, c) = match self.sigs.get(name) {
             Some((p, r, c)) => (p.clone(), r.clone(), *c),
-            None => return Err(format!("nome desconhecido `{}`", name)),
+            None => return Err(format!("unknown name `{}`", name)),
         };
         if ptys.len() != args.len() {
             return Err(format!(
-                "`{}` espera {} argumentos e recebeu {} (aplicação parcial não é suportada)",
+                "`{}` expects {} arguments but got {} (partial application is not supported)",
                 name,
                 ptys.len(),
                 args.len()
@@ -675,7 +675,7 @@ impl<'a> Elab<'a> {
             (r.nparams, r.fixed.clone(), r.rec_pos, r.varying.clone())
         };
         if args.len() != nparams {
-            return Err(format!("`{}` espera {} argumentos e recebeu {}", name, nparams, args.len()));
+            return Err(format!("`{}` expects {} arguments but got {}", name, nparams, args.len()));
         }
         for (pos, fv) in &fixed {
             let same = match &args[*pos] {
@@ -687,7 +687,7 @@ impl<'a> Elab<'a> {
             };
             if !same {
                 self.nonstructural = true;
-                return Err(format!("a chamada recursiva muda o parâmetro fixo {}", pos + 1));
+                return Err(format!("the recursive call changes fixed parameter {}", pos + 1));
             }
         }
         let target = self.structural(&args[rec_pos]);
@@ -695,7 +695,7 @@ impl<'a> Elab<'a> {
             Some(r) => r,
             None => {
                 self.nonstructural = true;
-                return Err(format!("o argumento {} da chamada recursiva não é um subtermo estrutural", rec_pos + 1));
+                return Err(format!("argument {} of the recursive call is not a structural subterm", rec_pos + 1));
             }
         };
         let ptys: Vec<Ty> = {
@@ -716,7 +716,7 @@ impl<'a> Elab<'a> {
     }
 
     fn param_ty(&self, j: usize) -> Ty {
-        // os tipos dos parâmetros vêm da assinatura registrada no início da recursão
+        // the parameter types come from the signature recorded at the start of the recursion
         self.rec_sig.0[j].clone()
     }
 
@@ -724,7 +724,7 @@ impl<'a> Elab<'a> {
         self.rec_sig.1.clone()
     }
 
-    // O fvar de que `e` é cópia: `x`, ou `x + k` subindo k sucessores.
+    // The fvar that `e` is a copy of: `x`, or `x + k` going up k successors.
     fn structural(&self, e: &Expr) -> Option<u32> {
         match e {
             Expr::App(v, a) if a.is_empty() => match self.lookup(v.as_str()) {
@@ -751,17 +751,17 @@ impl<'a> Elab<'a> {
         }
     }
 
-    // ------------------------------------------------------------------------------------- casamento
+    // ----------------------------------------------------------------------------- matching
 
     fn compile(&mut self, occs: Vec<(E, Ty)>, rows: Vec<Row>, ret: &Ty) -> Result<E, String> {
         if rows.is_empty() {
-            return Err("o casamento de padrões não cobre todos os casos".to_string());
+            return Err("the pattern match does not cover all cases".to_string());
         }
         let col = rows[0].pats.iter().position(|p| !matches!(p, MP::Wild | MP::Var(_)));
         let c = match col {
             Some(c) => c,
             None => {
-                // a primeira linha casa tudo: liga as variáveis e elabora o corpo
+                // the first row matches everything: bind the variables and elaborate the body
                 let mark = self.locals.len();
                 for (n, t, v) in &rows[0].binds {
                     self.locals.push(Local { name: n.clone(), ty: t.clone(), term: v.clone() });
@@ -796,12 +796,12 @@ impl<'a> Elab<'a> {
             }
             _ => mk_lam(kx.clone(), kr.clone()),
         };
-        // um ramo: campos novos substituem a coluna c; com `gen`, o below do ramo vira mais um binder
+        // one branch: new fields replace column c; with `gen`, the branch's below becomes an extra binder
         let ctors: Vec<u8> = match xty {
             Ty::Bool => vec![0, 1],
             Ty::Nat => vec![2, 3],
             Ty::List(_) => vec![4, 5],
-            _ => return Err(format!("não dá para casar padrões em {}", show_ty(&xty))),
+            _ => return Err(format!("cannot pattern-match on {}", show_ty(&xty))),
         };
         let mut minors: Vec<E> = Vec::new();
         for k in ctors {
@@ -828,7 +828,7 @@ impl<'a> Elab<'a> {
                 let ctor_term = self.ctor_term(k, &xty, &fields);
                 let g = self.new_fv(self.below(rm, el, ctor_term));
                 binders.push(g);
-                // o subtermo recursivo: o resultado é .1 do below; o below dele, .2
+                // the recursive subterm: its result is .1 of the below; its own below, .2
                 let rec_field = if k == 3 { Some(fields[0].0) } else if k == 5 { Some(fields[1].0) } else { None };
                 if let Some(t) = rec_field {
                     let pp = self.ids.pprod;
@@ -899,7 +899,7 @@ impl<'a> Elab<'a> {
     }
 }
 
-// Construtores: 0 false, 1 true, 2 zero, 3 succ, 4 nil, 5 cons.
+// Constructors: 0 false, 1 true, 2 zero, 3 succ, 4 nil, 5 cons.
 fn specialize<'p>(row: &Row<'p>, c: usize, k: u8, x: &E, xty: &Ty) -> Result<Option<Row<'p>>, String> {
     let arity = match k {
         3 => 1,
@@ -917,7 +917,7 @@ fn specialize<'p>(row: &Row<'p>, c: usize, k: u8, x: &E, xty: &Ty) -> Result<Opt
         _ => false,
     };
     if !family_ok {
-        return Err(format!("padrão de tipo errado para {}", show_ty(xty)));
+        return Err(format!("pattern of the wrong type for {}", show_ty(xty)));
     }
     match p {
         MP::Wild => {

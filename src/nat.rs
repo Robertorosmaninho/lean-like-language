@@ -1,5 +1,5 @@
-// Naturais de precisão arbitrária. Valores que cabem em u64 ficam em `Small`, sem alocar; os outros são limbs u32
-// little-endian sem zeros no fim, sempre maiores que u64::MAX.
+// Arbitrary-precision naturals. Values that fit in u64 stay in `Small`, without allocating; the others are
+// little-endian u32 limbs with no trailing zeros, always greater than u64::MAX.
 
 use std::rc::Rc;
 
@@ -84,7 +84,7 @@ fn add_limbs(a: &[u32], b: &[u32]) -> Vec<u32> {
     out
 }
 
-// a - b, com a >= b.
+// a - b, with a >= b.
 fn sub_limbs(a: &[u32], b: &[u32]) -> Vec<u32> {
     let mut out = Vec::with_capacity(a.len());
     let mut borrow: u64 = 0;
@@ -154,7 +154,7 @@ fn trim(v: &mut Vec<u32>) {
     }
 }
 
-// (a / b, a % b) com b != 0, por divisão longa bit a bit (só para números que não cabem em u64).
+// (a / b, a % b) with b != 0, by bitwise long division (only for numbers that do not fit in u64).
 fn divmod_limbs(a: &[u32], b: &[u32]) -> (Vec<u32>, Vec<u32>) {
     let mut q: Vec<u32> = Vec::new();
     let mut k = 0;
@@ -235,7 +235,7 @@ impl Nat {
         self.add(&Nat::Small(1))
     }
 
-    // Subtração truncada, como `Nat.sub`.
+    // Truncated subtraction, like `Nat.sub`.
     pub fn sub(&self, o: &Nat) -> Nat {
         if let (Nat::Small(a), Nat::Small(b)) = (self, o) {
             return Nat::Small(if *a > *b { *a - *b } else { 0 });
@@ -259,7 +259,7 @@ impl Nat {
         from_limbs(mul_limbs(&limbs(self), &limbs(o)))
     }
 
-    // Divisão e resto como em `Nat.div` e `Nat.mod`: por zero dá 0 e o próprio número.
+    // Division and remainder as in `Nat.div` and `Nat.mod`: dividing by zero gives 0 and the number itself.
     pub fn div(&self, o: &Nat) -> Nat {
         if o.is_zero() {
             return Nat::Small(0);
@@ -296,7 +296,7 @@ impl Nat {
         if let Nat::Small(x) = self {
             return format!("{}", x);
         }
-        // Divisões sucessivas por 10^9.
+        // Repeated division by 10^9.
         let mut digits: Vec<String> = Vec::new();
         let mut cur = self.clone();
         let base = Nat::Small(1_000_000_000);

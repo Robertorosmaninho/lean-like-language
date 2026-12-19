@@ -1,6 +1,6 @@
 load("@rattle//bazel:rules.bzl", "rattle_binary")
 
-# O Rattle prova o lll seguro (memória, sem comportamento indefinido) antes de gerar o binário.
+# Rattle proves lll safe (memory safety, no undefined behaviour) before producing the binary.
 rattle_binary(
     name = "lll",
     deps = ["@rattle//library/std"],

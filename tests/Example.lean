@@ -1,14 +1,14 @@
--- Exemplo do experimento: o mesmo arquivo roda no Lean 4 e no mini-Lean (em Rattle).
--- Só usa recursão estrutural, Nat, Bool e List Nat.
+-- The experiment's example: the same file runs in Lean 4 and in the mini-Lean (in Rattle).
+-- Uses only structural recursion, Nat, Bool and List Nat.
 
--- Gerador pseudoaleatório (congruencial linear) e uma lista de n números < 1000.
+-- Pseudorandom generator (linear congruential) and a list of n numbers < 1000.
 def lcg (s : Nat) : Nat := (s * 1103515245 + 12345) % 2147483648
 
 def gen : Nat → Nat → List Nat
   | 0, _ => []
   | n + 1, s => (s % 1000) :: gen n (lcg s)
 
--- Ordenação por inserção.
+-- Insertion sort.
 def insert (x : Nat) : List Nat → List Nat
   | [] => [x]
   | y :: ys => if x ≤ y then x :: y :: ys else y :: insert x ys
@@ -17,7 +17,7 @@ def isort : List Nat → List Nat
   | [] => []
   | x :: xs => insert x (isort xs)
 
--- Especificação executável: a saída está ordenada e é uma permutação da entrada.
+-- Executable specification: the output is sorted and is a permutation of the input.
 def sortedFrom : Nat → List Nat → Bool
   | _, [] => true
   | p, x :: xs => p ≤ x && sortedFrom x xs
@@ -38,13 +38,13 @@ def sum : List Nat → Nat
   | [] => 0
   | x :: xs => x + sum xs
 
--- Fibonacci ingênuo (exponencial de propósito).
+-- Naive Fibonacci (exponential on purpose).
 def fib : Nat → Nat
   | 0 => 0
   | 1 => 1
   | n + 2 => fib n + fib (n + 1)
 
--- Primos por divisão por tentativa.
+-- Primes by trial division.
 def noDiv (n : Nat) : Nat → Bool
   | 0 => true
   | 1 => true
@@ -56,12 +56,12 @@ def countPrimes : Nat → Nat
   | 0 => 0
   | n + 1 => (if isPrime n then 1 else 0) + countPrimes n
 
--- MDC de Euclides, com combustível para a recursão ser estrutural.
+-- Euclid's GCD, with fuel so that the recursion is structural.
 def gcdF : Nat → Nat → Nat → Nat
   | 0, a, _ => a
   | f + 1, a, b => if b == 0 then a else gcdF f b (a % b)
 
--- Provas, checadas pelo kernel por avaliação.
+-- Proofs, checked by the kernel by evaluation.
 theorem fib_20 : fib 20 = 6765 := by decide +kernel
 theorem primes_200 : countPrimes 200 = 46 := by decide +kernel
 theorem gcd_ex : gcdF 50 1071 462 = 21 := by decide +kernel

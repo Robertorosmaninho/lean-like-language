@@ -1,91 +1,91 @@
 # lean-like-language (`lll`)
 
-Um subconjunto do Lean 4, escrito em [Rattle](https://github.com/anthropics/rattle). O Rattle prova o próprio `lll`
-seguro (sem erro de memória e sem comportamento indefinido) quando o compila.
+A subset of Lean 4, written in [Rattle](https://github.com/anthropics/rattle). Rattle proves `lll` itself
+safe (no memory errors and no undefined behavior) when it compiles it.
 
-O objetivo é aceitar os mesmos arquivos `.lean` do subconjunto e fazer neles o mesmo trabalho que o Lean faz:
-elaborar, checar tipos, terminação e provas num kernel, compilar para C nativo e executar. Assim a comparação de
-desempenho é justa.
+The goal is to accept the same `.lean` files of the subset and do the same work on them that Lean does:
+elaborate, check types, termination and proofs in a kernel, compile to native C and run. That makes the
+performance comparison fair.
 
-## Uso
-
-```sh
-lll check ARQ.lean [--no-proofs]   # como `lean ARQ.lean`: elabora e checa tudo no kernel, teoremas inclusive
-lll c ARQ.lean SAIDA.c             # como `lean -c`: checa tudo e só então gera C
-scripts/lllc SAIDA.c -o prog       # como `leanc`: compila o C com o runtime (runtime/lll.h)
-lll run ARQ.lean                   # como `lean --run`: checa tudo e interpreta `main`
-lll core ARQ.core                  # checa declarações escritas direto na linguagem do kernel
-lll prelude                        # só checa o prelúdio
-```
-
-## Como funciona
-
-O pipeline segue o do Lean 4.37:
-
-1. **Léxico e parser** (`lex.rs`, `syntax.rs`).
-2. **Elaborador** (`elab.rs`). Gera os mesmos termos que o Lean:
-   - `match` vira árvores de `casesOn`.
-   - Recursão estrutural vira `brecOn`, com `below` feito de `PProd`.
-   - Os operadores passam pelas classes (`HAdd.hAdd Nat Nat Nat (instHAdd …)`, `OfNat.ofNat`, `BEq` via `instBEqOfDecidableEq`).
-   - `if` passa por `ite` e `dite`.
-   - `by decide` vira `of_decide_eq_true` sobre a instância `Decidable`, que é uma estrutura como no Lean 4.37.
-3. **Kernel** (`kernel.rs`). É o que confere tudo:
-   - Teoria de tipos dependentes com universos e indutivos, com recursores e `casesOn`.
-   - Projeções, redução `whnf` e igualdade definicional com unfolding preguiçoso.
-   - Eta e irrelevância de provas.
-   - Literais `Nat` com aritmética de precisão arbitrária (`nat.rs`), acelerados como no kernel do Lean.
-   - O prelúdio (`prelude.rs`) é escrito na linguagem do kernel e checado a cada execução.
-   - Caminho rápido para igualdades entre termos fechados, como as de `decide` (`machine.rs`). É uma máquina
-     call-by-need com ambientes e pilha explícita, como a redução preguiçosa do Coq, que o Lean não tem. Ela só
-     afirma "iguais" quando os dois lados reduzem ao mesmo dado, e "diferentes" quando reduzem a literais ou
-     construtores diferentes de um tipo fora de `Prop`. No resto, quem decide é o kernel.
-4. **Backend C** (`codegen.rs`, `runtime/lll.h`). Segue o compilador do Lean:
-   - IR em forma A-normal; `&&`/`||` não avaliam o segundo lado sem precisar.
-   - Termos fechados do nível de cima de cada função são calculados uma vez só.
-   - Inferência de parâmetros emprestados.
-   - Contagem de referências com reset/reuse de células.
-   - Chamadas de cauda viram laços.
-   - Nat pequeno sem caixa, GMP para os grandes.
-   - O `lllc` usa o mesmo clang, o mesmo sysroot e as mesmas flags do `leanc` quando o toolchain do Lean está instalado.
-5. **Interpretador** (`interp.rs`), para o `lll run`.
-
-## O subconjunto
-
-- `def` com parâmetros e equações (`| p, q => e`).
-- `theorem nome : a = b := by decide +kernel | by decide | by rfl | rfl`.
-- Os tipos `Nat`, `Bool`, `List T` e `IO Unit`.
-- `if`, `match`, e `do` com `IO.println (toString e)`.
-
-## Diferenças que restam em relação ao Lean
-
-Elas não mudam o trabalho feito no exemplo, mas existem:
-
-- **Recursão:** só a estrutural (`brecOn`). Não há recursão bem fundada; o exemplo usa combustível onde precisaria dela.
-- **`Nat.le`:** é definido como `Nat.ble n m = true`. No Lean é um indutivo; o `decide` dá no mesmo `Nat.ble`.
-- **IO:** `String`, `IO`, `IO.println` e `toString` são axiomas no kernel. O `do` vira `IO.seq`, e não há a mônada `EStateM`.
-- **Sem auxiliares do Lean:** não são geradas as definições auxiliares de `match` (`match_1`), as equações (`eq_1`…) nem `sizeOf`.
-- **Padrões:** literais até 64 nos padrões.
-- **Saída e memória:** o binário escreve direto com `write`; o Lean usa streams de `IO`. O runtime não tem threads nem objetos compartilhados entre threads (o Lean tem contagem atômica para eles).
-
-## Compilar
-
-Precisa de Linux x86-64 e de um `rattle` compilado em `../rattle` (veja o README do Rattle).
+## Usage
 
 ```sh
-bazel build //:lll               # com provas e O3 (o build de verdade)
-scripts/build-unproved.sh -O3    # rápido, sem provas, para desenvolver (precisa de RATTLE_LIB)
+lll check FILE.lean [--no-proofs]  # like `lean FILE.lean`: elaborates and checks everything in the kernel, theorems included
+lll c FILE.lean OUT.c              # like `lean -c`: checks everything and only then emits C
+scripts/lllc OUT.c -o prog         # like `leanc`: compiles the C with the runtime (runtime/lll.h)
+lll run FILE.lean                  # like `lean --run`: checks everything and interprets `main`
+lll core FILE.core                 # checks declarations written directly in the kernel language
+lll prelude                        # only checks the prelude
 ```
 
-## Testes
+## How it works
+
+The pipeline follows Lean 4.37's:
+
+1. **Lexer and parser** (`lex.rs`, `syntax.rs`).
+2. **Elaborator** (`elab.rs`). Produces the same terms as Lean:
+   - `match` becomes trees of `casesOn`.
+   - Structural recursion becomes `brecOn`, with `below` built from `PProd`.
+   - Operators go through the classes (`HAdd.hAdd Nat Nat Nat (instHAdd …)`, `OfNat.ofNat`, `BEq` via `instBEqOfDecidableEq`).
+   - `if` goes through `ite` and `dite`.
+   - `by decide` becomes `of_decide_eq_true` over the `Decidable` instance, which is a structure as in Lean 4.37.
+3. **Kernel** (`kernel.rs`). This is what checks everything:
+   - Dependent type theory with universes and inductives, with recursors and `casesOn`.
+   - Projections, `whnf` reduction and definitional equality with lazy unfolding.
+   - Eta and proof irrelevance.
+   - `Nat` literals with arbitrary-precision arithmetic (`nat.rs`), accelerated as in Lean's kernel.
+   - The prelude (`prelude.rs`) is written in the kernel language and checked on every run.
+   - Fast path for equalities between closed terms, such as those from `decide` (`machine.rs`). It is a
+     call-by-need machine with environments and an explicit stack, like Coq's lazy reduction, which Lean does not
+     have. It only answers "equal" when both sides reduce to the same value, and "different" when they reduce to
+     different literals or constructors of a type outside `Prop`. Otherwise the kernel decides.
+4. **C backend** (`codegen.rs`, `runtime/lll.h`). Follows Lean's compiler:
+   - IR in A-normal form; `&&`/`||` do not evaluate the second operand unless needed.
+   - Closed top-level terms of each function are computed only once.
+   - Borrowed-parameter inference.
+   - Reference counting with cell reset/reuse.
+   - Tail calls become loops.
+   - Unboxed small Nats, GMP for big ones.
+   - `lllc` uses the same clang, sysroot and flags as `leanc` when the Lean toolchain is installed.
+5. **Interpreter** (`interp.rs`), for `lll run`.
+
+## The subset
+
+- `def` with parameters and equations (`| p, q => e`).
+- `theorem name : a = b := by decide +kernel | by decide | by rfl | rfl`.
+- The types `Nat`, `Bool`, `List T` and `IO Unit`.
+- `if`, `match`, and `do` with `IO.println (toString e)`.
+
+## Remaining differences from Lean
+
+They do not change the work done on the example, but they exist:
+
+- **Recursion:** structural only (`brecOn`). There is no well-founded recursion; the example uses fuel where it would need it.
+- **`Nat.le`:** defined as `Nat.ble n m = true`. In Lean it is an inductive; `decide` ends up at the same `Nat.ble`.
+- **IO:** `String`, `IO`, `IO.println` and `toString` are axioms in the kernel. `do` becomes `IO.seq`, and there is no `EStateM` monad.
+- **No Lean auxiliaries:** the auxiliary `match` definitions (`match_1`), the equation lemmas (`eq_1`…) and `sizeOf` are not generated.
+- **Patterns:** literals up to 64 in patterns.
+- **Output and memory:** the binary writes directly with `write`; Lean uses `IO` streams. The runtime has no threads and no objects shared between threads (Lean uses atomic reference counting for those).
+
+## Building
+
+Requires Linux x86-64 and a built `rattle` in `../rattle` (see Rattle's README).
 
 ```sh
-tests/run.sh CAMINHO_ABSOLUTO_DO_LLL
+bazel build //:lll               # with proofs and O3 (the real build)
+scripts/build-unproved.sh -O3    # fast, without proofs, for development (needs RATTLE_LIB)
 ```
 
-Os testes cobrem:
+## Tests
 
-- O prelúdio e os arquivos em `tests/core/ok` precisam passar; os de `tests/core/neg` (termos mal tipados) precisam ser recusados pelo kernel.
-- `tests/Example.lean` e `tests/big.lean` precisam ser checados, provas inclusive; cada arquivo em `tests/neg/` precisa ser recusado.
-- Para `Example.lean`, `big.lean` e `tests/c/*.lean`, o binário nativo precisa imprimir o mesmo que `lll run`. Ele é compilado com o runtime em modo de depuração (`-DLLL_DEBUG`), que acusa blocos de memória vazados.
+```sh
+tests/run.sh ABSOLUTE_PATH_TO_LLL
+```
 
-`LLL_TEST_CFLAGS="-fsanitize=address,undefined"` liga também os sanitizers.
+The tests cover:
+
+- The prelude and the files in `tests/core/ok` must pass; those in `tests/core/neg` (ill-typed terms) must be rejected by the kernel.
+- `tests/Example.lean` and `tests/big.lean` must be checked, proofs included; every file in `tests/neg/` must be rejected.
+- For `Example.lean`, `big.lean` and `tests/c/*.lean`, the native binary must print the same as `lll run`. It is compiled with the runtime in debug mode (`-DLLL_DEBUG`), which reports leaked memory blocks.
+
+`LLL_TEST_CFLAGS="-fsanitize=address,undefined"` also enables the sanitizers.

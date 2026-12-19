@@ -1,4 +1,4 @@
--- em Type, construtores diferentes são diferentes (o contraponto de `irrel` em ok/machine.core)
+-- in Type, different constructors are different (the counterpart of `irrel` in ok/machine.core)
 inductive TwoT : Type where
   | a : TwoT
   | b : TwoT

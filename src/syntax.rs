@@ -1,4 +1,4 @@
-// Sintaxe de superfície: o subconjunto do Lean 4 que o lll aceita (AST e parser).
+// Surface syntax: the subset of Lean 4 that lll accepts (AST and parser).
 
 use crate::lex::{Tok, Token};
 
@@ -19,7 +19,7 @@ pub enum Op {
     Ne,
     And,
     Or,
-    PropEq, // o `=` do enunciado de um teorema
+    PropEq, // the `=` in a theorem statement
 }
 
 #[derive(Clone, PartialEq)]
@@ -36,7 +36,7 @@ pub enum Pat {
     Wild,
     Var(String),
     Num(u64),
-    Succ(String, u64), // `n + k`; o nome pode ser "_"
+    Succ(String, u64), // `n + k`; the name may be "_"
     Nil,
     Cons(Box<Pat>, Box<Pat>),
     Bool(bool),
@@ -44,13 +44,13 @@ pub enum Pat {
 
 pub enum Expr {
     Num(u64),
-    BigNum(String), // literal maior que u64
+    BigNum(String), // literal larger than u64
     Bool(bool),
     Nil,
     Cons(Box<Expr>, Box<Expr>),
-    App(String, Vec<Expr>), // variável local, função global ou primitiva
+    App(String, Vec<Expr>), // local variable, global function or primitive
     Bin(Op, Box<Expr>, Box<Expr>),
-    Not(Box<Expr>), // `!b`, isto é, `Bool.not b`
+    Not(Box<Expr>), // `!b`, i.e. `Bool.not b`
     If(Box<Expr>, Box<Expr>, Box<Expr>),
     Match(Vec<Expr>, Vec<Arm>),
     Do(Vec<Expr>),
@@ -73,7 +73,7 @@ pub struct Thm {
     pub name: String,
     pub lhs: Expr,
     pub rhs: Expr,
-    pub by_rfl: bool, // `rfl` em vez de `decide`
+    pub by_rfl: bool, // `rfl` instead of `decide`
     pub line: usize,
 }
 
@@ -96,7 +96,7 @@ pub fn is_keyword(s: &str) -> bool {
         || s == "do"
 }
 
-// (operador, precedência, associa à direita); `None` é o `::`.
+// (operator, precedence, right-associative); `None` is `::`.
 pub fn binop(s: &str) -> Option<(Option<Op>, u32, bool)> {
     if s == "||" {
         Some((Some(Op::Or), 30, true))
@@ -136,7 +136,7 @@ pub fn binop(s: &str) -> Option<(Option<Op>, u32, bool)> {
 pub struct Parser {
     pub toks: Vec<Token>,
     pub pos: usize,
-    pub stop_col: i64, // um token que abre linha numa coluna <= esta encerra a expressão
+    pub stop_col: i64, // a token that starts a line at a column <= this one ends the expression
 }
 
 impl Parser {
@@ -154,7 +154,7 @@ impl Parser {
 
     pub fn fail<T>(&self, msg: &str) -> Result<T, String> {
         let t = self.cur();
-        Err(format!("linha {}:{}: {}", t.line, t.col + 1, msg))
+        Err(format!("line {}:{}: {}", t.line, t.col + 1, msg))
     }
 
     pub fn is_sym(&self, s: &str) -> bool {
@@ -176,7 +176,7 @@ impl Parser {
             self.bump();
             Ok(())
         } else {
-            self.fail(&format!("esperava `{}`", s))
+            self.fail(&format!("expected `{}`", s))
         }
     }
 
@@ -185,7 +185,7 @@ impl Parser {
             self.bump();
             Ok(())
         } else {
-            self.fail(&format!("esperava `{}`", w))
+            self.fail(&format!("expected `{}`", w))
         }
     }
 
@@ -195,7 +195,7 @@ impl Parser {
             _ => String::new(),
         };
         if name.is_empty() || is_keyword(name.as_str()) {
-            return self.fail("esperava um nome");
+            return self.fail("expected a name");
         }
         self.bump();
         Ok(name)
@@ -218,7 +218,7 @@ impl Parser {
                 self.bump();
                 thms.push(self.theorem(line)?);
             } else {
-                return self.fail("esperava `def` ou `theorem`");
+                return self.fail("expected `def` or `theorem`");
             }
         }
         Ok(Program { funcs, thms })
@@ -247,7 +247,7 @@ impl Parser {
             let body = self.expr()?;
             return Ok(Func { name, params, ret: ty, body, line });
         }
-        // Equações: cada padrão casa um argumento do tipo flecha, que vira o parâmetro `#k`.
+        // Equations: each pattern matches one argument of the arrow type, which becomes parameter `#k`.
         let arms = self.arms()?;
         let mut ret = ty;
         let mut scruts = Vec::new();
@@ -255,7 +255,7 @@ impl Parser {
         while k < arms[0].pats.len() {
             let (a, b) = match ret {
                 Ty::Arrow(a, b) => (a, b),
-                _ => return Err(format!("linha {}: `{}` tem mais padrões que argumentos", line, name)),
+                _ => return Err(format!("line {}: `{}` has more patterns than arguments", line, name)),
             };
             let v = format!("#{}", k);
             params.push((v.clone(), *a));
@@ -289,7 +289,7 @@ impl Parser {
         }
         match stmt {
             Expr::Bin(Op::PropEq, l, r) => Ok(Thm { name, lhs: *l, rhs: *r, by_rfl, line }),
-            _ => Err(format!("linha {}: o enunciado de `{}` precisa ser uma igualdade", line, name)),
+            _ => Err(format!("line {}: the statement of `{}` must be an equality", line, name)),
         }
     }
 
@@ -305,12 +305,12 @@ impl Parser {
             self.expect_sym("=>")?;
             let body = self.expr()?;
             if !arms.is_empty() && arms[0].pats.len() != pats.len() {
-                return self.fail("as equações têm números diferentes de padrões");
+                return self.fail("the equations have different numbers of patterns");
             }
             arms.push(Arm { pats, body });
         }
         if arms.is_empty() {
-            return self.fail("esperava `:=` ou `|`");
+            return self.fail("expected `:=` or `|`");
         }
         Ok(arms)
     }
@@ -344,7 +344,7 @@ impl Parser {
             self.expect_word("Unit")?;
             Ok(Ty::Io)
         } else {
-            self.fail(&format!("tipo desconhecido `{}`", n))
+            self.fail(&format!("unknown type `{}`", n))
         }
     }
 
@@ -381,7 +381,7 @@ impl Parser {
 
     pub fn prefix(&mut self) -> Result<Expr, String> {
         if self.is_sym("!") {
-            // como no Lean (`notation:max "!" b:40`): pega `==`, `≤`, `+`… mas não `&&` nem `||`
+            // as in Lean (`notation:max "!" b:40`): takes `==`, `≤`, `+`… but not `&&` or `||`
             self.bump();
             return Ok(Expr::Not(Box::new(self.binary(40)?)));
         }
@@ -457,7 +457,7 @@ impl Parser {
 
     pub fn atom(&mut self) -> Result<Expr, String> {
         let t = self.bump();
-        let here = format!("linha {}:{}", t.line, t.col + 1);
+        let here = format!("line {}:{}", t.line, t.col + 1);
         match t.tok {
             Tok::Num(n) => Ok(Expr::Num(n)),
             Tok::Ident(s) => {
@@ -466,7 +466,7 @@ impl Parser {
                 } else if s.as_str() == "false" {
                     Ok(Expr::Bool(false))
                 } else if is_keyword(s.as_str()) {
-                    Err(format!("{}: `{}` inesperado", here, s))
+                    Err(format!("{}: unexpected `{}`", here, s))
                 } else {
                     Ok(Expr::App(s, Vec::new()))
                 }
@@ -494,13 +494,13 @@ impl Parser {
                     }
                     e
                 } else {
-                    return Err(format!("{}: `{}` inesperado", here, s));
+                    return Err(format!("{}: unexpected `{}`", here, s));
                 };
                 self.stop_col = saved;
                 Ok(result)
             }
             Tok::Big(d) => Ok(Expr::BigNum(d)),
-            Tok::Eof => Err(format!("{}: fim de arquivo inesperado", here)),
+            Tok::Eof => Err(format!("{}: unexpected end of file", here)),
         }
     }
 
@@ -515,7 +515,7 @@ impl Parser {
             let v = match p {
                 Pat::Var(v) => v,
                 Pat::Wild => "_".to_string(),
-                _ => return self.fail("`+` num padrão só vem depois de um nome"),
+                _ => return self.fail("`+` in a pattern may only follow a name"),
             };
             self.bump();
             let k = match self.cur().tok {
@@ -523,7 +523,7 @@ impl Parser {
                 _ => 0,
             };
             if k == 0 {
-                return self.fail("esperava um número positivo depois de `+`");
+                return self.fail("expected a positive number after `+`");
             }
             self.bump();
             return Ok(Pat::Succ(v, k));
@@ -533,7 +533,7 @@ impl Parser {
 
     pub fn pat_atom(&mut self) -> Result<Pat, String> {
         let t = self.bump();
-        let here = format!("linha {}:{}", t.line, t.col + 1);
+        let here = format!("line {}:{}", t.line, t.col + 1);
         match t.tok {
             Tok::Num(n) => Ok(Pat::Num(n)),
             Tok::Ident(s) => {
@@ -544,7 +544,7 @@ impl Parser {
                 } else if s.as_str() == "false" {
                     Ok(Pat::Bool(false))
                 } else if is_keyword(s.as_str()) {
-                    Err(format!("{}: `{}` inesperado num padrão", here, s))
+                    Err(format!("{}: unexpected `{}` in a pattern", here, s))
                 } else {
                     Ok(Pat::Var(s))
                 }
@@ -570,11 +570,11 @@ impl Parser {
                     }
                     Ok(p)
                 } else {
-                    Err(format!("{}: `{}` inesperado num padrão", here, s))
+                    Err(format!("{}: unexpected `{}` in a pattern", here, s))
                 }
             }
-            Tok::Big(_) => Err(format!("{}: número grande demais", here)),
-            Tok::Eof => Err(format!("{}: fim de arquivo inesperado", here)),
+            Tok::Big(_) => Err(format!("{}: number too large", here)),
+            Tok::Eof => Err(format!("{}: unexpected end of file", here)),
         }
     }
 }
@@ -591,7 +591,7 @@ pub fn show_ty(t: &Ty) -> String {
     }
 }
 
-// Padrões depois de expandir os açúcares: literais e `n + k` viram sucessores.
+// Patterns after desugaring: literals and `n + k` become successors.
 #[derive(Clone)]
 pub enum MP {
     Wild,
@@ -609,7 +609,7 @@ pub fn to_mp(p: &Pat) -> Result<MP, String> {
         Pat::Var(v) => MP::Var(v.clone()),
         Pat::Num(n) => {
             if *n > 64 {
-                return Err(format!("padrão numérico {} grande demais (o lll aceita até 64)", n));
+                return Err(format!("numeric pattern {} too large (lll accepts up to 64)", n));
             }
             let mut r = MP::Zero;
             let mut i = 0;

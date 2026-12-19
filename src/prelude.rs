@@ -1,6 +1,6 @@
-// O prelúdio do lll, na sintaxe core (ver kparse.rs). Segue o prelúdio do Lean 4.37 em tudo o que o kernel avalia
-// ao checar `decide` (Decidable como estrutura, Bool.rec, as classes HAdd/OfNat/BEq e as instâncias de Nat, brecOn
-// com projeções); as diferenças estão marcadas com "Lean:". Tudo aqui passa pelo kernel a cada execução.
+// The lll prelude, in core syntax (see kparse.rs). It follows the Lean 4.37 prelude in everything the kernel evaluates
+// when checking `decide` (Decidable as a structure, Bool.rec, the HAdd/OfNat/BEq classes and the Nat instances, brecOn
+// with projections); the differences are marked with "Lean:". Everything here goes through the kernel on every run.
 
 pub const PRELUDE: &str = "
 inductive PUnit.{u} : Sort u where
@@ -36,7 +36,7 @@ inductive List.{u} (α : Type u) : Type u where
   | nil : List.{u} α
   | cons : α → List.{u} α → List.{u} α
 
--- Bool (Lean 4.37: not, and e or são definidos direto por Bool.rec)
+-- Bool (Lean 4.37: not, and and or are defined directly by Bool.rec)
 
 def Bool.not : Bool → Bool :=
   fun (b : Bool) => Bool.rec.{1} (fun (x : Bool) => Bool) Bool.true Bool.false b
@@ -62,7 +62,7 @@ theorem Bool.true_ne_false : Eq.{1} Bool Bool.true Bool.false → False :=
       (fun (b : Bool) (e : Eq.{1} Bool Bool.true b) => Bool.casesOn.{1} (fun (x : Bool) => Prop) b False True)
       True.intro Bool.false h
 
--- Decidable (Lean 4.37): uma estrutura com o booleano `decide` e a prova de que ele reflete a proposição.
+-- Decidable (Lean 4.37): a structure with the boolean `decide` and the proof that it reflects the proposition.
 
 def Bool.Reflects : Bool → Prop → Prop :=
   fun (b : Bool) (p : Prop) => Bool.casesOn.{1} (fun (x : Bool) => Prop) b (Not p) p
@@ -114,7 +114,7 @@ def Bool.decEq : (a b : Bool) → Decidable (Eq.{1} Bool a b) :=
 
 def instDecidableEqBool : (a b : Bool) → Decidable (Eq.{1} Bool a b) := Bool.decEq
 
--- Nat: o kernel acelera as operações em literais (como o GMP no Lean); as definições valem para o resto.
+-- Nat: the kernel accelerates the operations on literals (like GMP in Lean); the definitions cover the rest.
 
 def Nat.pred : Nat → Nat :=
   fun (n : Nat) => Nat.casesOn.{1} (fun (x : Nat) => Nat) n Nat.zero (fun (k : Nat) => k)
@@ -144,7 +144,7 @@ def Nat.ble : Nat → Nat → Bool :=
         Nat.casesOn.{1} (fun (x : Nat) => Bool) m Bool.false (fun (j : Nat) => ih j))
       n
 
--- Lean: div e mod são por recursão bem fundada; aqui, por recursão estrutural com combustível x + 1.
+-- Lean: div and mod use well-founded recursion; here, structural recursion with fuel x + 1.
 def Nat.div : Nat → Nat → Nat :=
   fun (x y : Nat) =>
     Nat.rec.{1} (fun (f : Nat) => Nat → Nat)
@@ -227,8 +227,8 @@ def Nat.decEq : (n m : Nat) → Decidable (Eq.{1} Nat n m) :=
 
 def instDecidableEqNat : (a b : Nat) → Decidable (Eq.{1} Nat a b) := Nat.decEq
 
--- Lean: Nat.le é um indutivo (com a classe LE por cima); aqui é a igualdade booleana. O `decide` de Nat.decLe é o
--- mesmo Nat.ble do Lean, então o kernel faz a mesma conta; só a prova (nunca avaliada) muda.
+-- Lean: Nat.le is an inductive (with the LE class on top); here it is the boolean equality. The `decide` of Nat.decLe
+-- is the same Nat.ble as Lean's, so the kernel does the same computation; only the proof (never evaluated) differs.
 def Nat.le : Nat → Nat → Prop := fun (n m : Nat) => Eq.{1} Bool (Nat.ble n m) Bool.true
 
 def Nat.decLe : (n m : Nat) → Decidable (Nat.le n m) :=
@@ -239,7 +239,7 @@ def Nat.lt : Nat → Nat → Prop := fun (n m : Nat) => Nat.le (Nat.succ n) m
 def Nat.decLt : (n m : Nat) → Decidable (Nat.lt n m) :=
   fun (n m : Nat) => Nat.decLe (Nat.succ n) m
 
--- As classes de operadores do Lean, para que `a + b` passe pelas mesmas instâncias no kernel.
+-- Lean's operator classes, so that `a + b` goes through the same instances in the kernel.
 
 inductive OfNat.{u} (α : Type u) (n : Nat) : Type u where
   | mk : (ofNat : α) → OfNat.{u} α n
@@ -308,7 +308,7 @@ def instBEqOfDecidableEq.{u} : (α : Type u) → ((a b : α) → Decidable (Eq.{
 def bne.{u} : (α : Type u) → BEq.{u} α → α → α → Bool :=
   fun (α : Type u) (inst : BEq.{u} α) (a b : α) => Bool.not (BEq.beq.{u} α inst a b)
 
--- Recursão estrutural: below, brecOn.go e brecOn, como os que o Lean 4.37 gera para cada indutivo.
+-- Structural recursion: below, brecOn.go and brecOn, like the ones Lean 4.37 generates for each inductive.
 
 def Nat.below.{u} : (motive : Nat → Sort u) → Nat → Sort (max 1 u) :=
   fun (motive : Nat → Sort u) (t : Nat) =>
@@ -353,8 +353,8 @@ def List.brecOn.{u, v} : (α : Type v) → (motive : List.{v} α → Sort u) →
       (F : (l : List.{v} α) → List.below.{u, v} α motive l → motive l) =>
     proj PProd 0 (List.brecOn.go.{u, v} α motive t F)
 
--- Entrada e saída. Lean: String, IO e toString são definições de verdade e `do` usa a mônada IO; aqui são
--- primitivas opacas, porque o kernel só checa o tipo de `main` e nunca as avalia.
+-- Input and output. Lean: String, IO and toString are real definitions and `do` uses the IO monad; here they are
+-- opaque primitives, because the kernel only checks the type of `main` and never evaluates them.
 axiom String : Type
 axiom IO : Type → Type
 axiom IO.println : String → IO Unit

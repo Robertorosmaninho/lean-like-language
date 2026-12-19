@@ -1,22 +1,22 @@
-// Caminho rápido do kernel para igualdade de termos fechados: uma máquina de Krivine preguiçosa (call-by-need).
+// Kernel fast path for equality of closed terms: a lazy (call-by-need) Krivine machine.
 //
-// O kernel reduz por substituição: cada β instancia o corpo, recriando o termo, e o cache de whnf faz o papel de
-// memoização, guardando todo termo intermediário. Para termos fechados (as provas por `decide`), esta máquina
-// avalia com ambientes e thunks memoizados, sem substituir nada, como a redução preguiçosa do Coq (CClosure) e os
-// verificadores por NbE (smalltt). Um argumento é avaliado no máximo uma vez, e as tabelas `below` da `brecOn` são
-// compartilhadas de graça. A continuação fica numa pilha explícita no heap, então a profundidade da recursão é
-// limitada pela memória, não pela pilha nativa.
+// The kernel reduces by substitution: each β instantiates the body, rebuilding the term, and the whnf cache acts as
+// memoization, storing every intermediate term. For closed terms (proofs by `decide`), this machine evaluates with
+// environments and memoized thunks, without substituting anything, like Coq's lazy reduction (CClosure) and NbE
+// checkers (smalltt). An argument is evaluated at most once, and the `below` tables of `brecOn` are shared for
+// free. The continuation lives on an explicit stack on the heap, so recursion depth is bounded by memory, not by
+// the native stack.
 //
-// Ela faz as mesmas reduções do kernel: δ (definições), β, ι (recursores, inclusive sobre literais Nat), projeção,
-// ζ (let) e as operações de Nat em literais (as mesmas extensões do kernel). Cada definição é compilada uma vez
-// para `C`, com as constantes resolvidas e cada subtermo fechado virando um thunk compartilhado: um termo fechado
-// tem sempre o mesmo valor, então ele é avaliado no máximo uma vez por verificação.
+// It performs the same reductions as the kernel: δ (definitions), β, ι (recursors, including over Nat literals),
+// projection, ζ (let) and the Nat operations on literals (the same extensions as the kernel). Each definition is
+// compiled once to `C`, with constants resolved and every closed subterm turned into a shared thunk: a closed term
+// always has the same value, so it is evaluated at most once per check.
 //
-// Correção: a máquina responde "iguais" só quando os dois lados reduzem ao mesmo literal, ou ao mesmo construtor
-// sem parâmetros com argumentos recursivamente iguais: congruência sobre reduções válidas. Responde "diferentes"
-// só quando reduzem a literais diferentes, ou a construtores diferentes de um tipo que não é `Prop` (em `Prop`, a
-// irrelevância de provas iguala quaisquer dois). Em qualquer outro caso ela desiste (`Err`), e quem decide é o
-// kernel normal: tipos, λ como dado, construtores com parâmetros, axiomas, teoremas, termo travado.
+// Soundness: the machine answers "equal" only when both sides reduce to the same literal, or to the same
+// parameterless constructor with recursively equal arguments: congruence over valid reductions. It answers
+// "different" only when they reduce to different literals, or to different constructors of a type that is not
+// `Prop` (in `Prop`, proof irrelevance makes any two equal). In every other case it gives up (`Err`), and the
+// regular kernel decides: types, λ as data, constructors with parameters, axioms, theorems, stuck terms.
 
 use crate::kernel::*;
 use crate::nat::Nat;
@@ -24,35 +24,35 @@ use std::cell::Cell;
 use std::collections::HashMap;
 use std::rc::Rc;
 
-// Código compilado: um termo do kernel com os argumentos separados e os subtermos fechados já compartilhados.
+// Compiled code: a kernel term with the arguments split out and the closed subterms already shared.
 enum C {
     Var(u32),
     Shared(Th),
     Lam(Rc<C>),
     Let(Rc<C>, Rc<C>),
     App(Rc<C>, Vec<Rc<C>>),
-    Proj(u32, u32, Rc<C>), // estrutura, campo, valor
-    Stuck, // Sort, Pi, FVar: não são dados
+    Proj(u32, u32, Rc<C>), // structure, field, value
+    Stuck, // Sort, Pi, FVar: not data
 }
 
 #[derive(Clone)]
 enum Val {
     Lit(Nat),
-    Ctor(u32, Rc<Vec<Th>>),                // construtor com todos os argumentos (parâmetros e campos)
-    Clo(Rc<C>, Env),                       // corpo de um λ e o ambiente dele
-    Pap(u32, Rc<Vec<Level>>, Rc<Vec<Th>>), // construtor, recursor ou operação de Nat esperando argumentos
+    Ctor(u32, Rc<Vec<Th>>),                // constructor with all its arguments (parameters and fields)
+    Clo(Rc<C>, Env),                       // body of a λ and its environment
+    Pap(u32, Rc<Vec<Level>>, Rc<Vec<Th>>), // constructor, recursor or Nat operation awaiting arguments
 }
 
 enum Ts {
     Todo(Rc<C>, Env),
-    Const(u32, Rc<Vec<Level>>), // o valor de uma constante, compilado quando for pedido
-    Busy,                       // em avaliação: reentrar seria um ciclo
+    Const(u32, Rc<Vec<Level>>), // the value of a constant, compiled on demand
+    Busy,                       // being evaluated: reentering would be a cycle
     Done(Val),
 }
 
 type Th = Rc<Cell<Ts>>;
 
-// Um quadro do ambiente: os argumentos de uma aplicação, o último é a variável 0.
+// An environment frame: the arguments of an application; the last one is variable 0.
 struct Node {
     ths: Vec<Th>,
     next: Env,
@@ -92,20 +92,20 @@ type Env0 = crate::kernel::Env;
 
 struct Machine<'a> {
     env: &'a Env0,
-    consts: HashMap<u32, Vec<(Rc<Vec<Level>>, Th)>>, // por constante e universos: o thunk do valor
-    rules: Vec<Vec<(u32, Rc<Vec<Level>>, Rc<C>)>>, // por recursor: (construtor, universos, regra compilada)
+    consts: HashMap<u32, Vec<(Rc<Vec<Level>>, Th)>>, // per constant and universes: the thunk of the value
+    rules: Vec<Vec<(u32, Rc<Vec<Level>>, Rc<C>)>>, // per recursor: (constructor, universes, compiled rule)
     stack: Vec<Frame>,
 }
 
-// O que fazer com o valor que acabou de ser calculado.
+// What to do with the value just computed.
 enum Frame {
-    Update(Th),                          // guardar no thunk (call-by-need)
-    Args(Vec<Th>),                       // aplicar a estes argumentos
-    Proj(u32, u32),                      // projetar o campo (estrutura, campo)
-    Succ,                                // Nat.succ do literal
-    Rec(u32, Rc<Vec<Level>>, Vec<Th>),   // ι do recursor com esta premissa maior
-    NatX(u32, Th),                       // primeiro operando de uma operação de Nat; o segundo vem depois
-    NatY(u32, Nat),                      // segundo operando
+    Update(Th),                          // store it in the thunk (call-by-need)
+    Args(Vec<Th>),                       // apply it to these arguments
+    Proj(u32, u32),                      // project the field (structure, field)
+    Succ,                                // Nat.succ of the literal
+    Rec(u32, Rc<Vec<Level>>, Vec<Th>),   // ι of the recursor, with this value as major premise
+    NatX(u32, Th),                       // first operand of a Nat operation; the second comes next
+    NatY(u32, Nat),                      // second operand
 }
 
 enum St {
@@ -137,7 +137,7 @@ impl<'a> Machine<'a> {
         })
     }
 
-    // Um subtermo fechado vira um thunk compartilhado por todas as avaliações deste código.
+    // A closed subterm becomes a thunk shared by all evaluations of this code.
     fn compile_arg(&mut self, e: &E) -> Rc<C> {
         let shareable = e.lbr == 0 && matches!(e.k, K::App(_, _) | K::Let(_, _, _) | K::Proj(_, _, _) | K::Lam(_, _));
         if !shareable {
@@ -179,8 +179,8 @@ impl<'a> Machine<'a> {
         }
     }
 
-    // O laço da máquina: a continuação fica em `self.stack` (no heap), então a profundidade da avaliação não
-    // depende da pilha nativa. Volta quando a pilha retorna à altura em que começou.
+    // The machine loop: the continuation lives in `self.stack` (on the heap), so evaluation depth does not
+    // depend on the native stack. Returns when the stack is back at the height where it started.
     fn run(&mut self, start: St) -> R<Val> {
         let base = self.stack.len();
         let mut st = start;
@@ -200,7 +200,7 @@ impl<'a> Machine<'a> {
                         self.stack.push(Frame::Update(th));
                         self.constant(c, &ls)?
                     }
-                    Ts::Busy => return Err(()), // reentrar seria um ciclo
+                    Ts::Busy => return Err(()), // reentering would be a cycle
                 },
                 St::Ret(v) => {
                     if self.stack.len() == base {
@@ -285,8 +285,8 @@ impl<'a> Machine<'a> {
         }
     }
 
-    // Aplica `f` aos `args`: λs seguidos viram um só quadro do ambiente, e um construtor, recursor ou operação
-    // de Nat dispara assim que tem todos os argumentos. O que sobrar é aplicado ao resultado.
+    // Applies `f` to `args`: consecutive λs become a single environment frame, and a constructor, recursor or Nat
+    // operation fires as soon as it has all its arguments. Whatever is left over is applied to the result.
     fn apply(&mut self, f: Val, mut args: Vec<Th>) -> R<St> {
         let n = args.len();
         match f {
@@ -360,7 +360,7 @@ impl<'a> Machine<'a> {
                 }
             }
             Kind::Rec(_, _, _, _, _) => St::Ret(Val::Pap(c, ls.clone(), Rc::new(Vec::new()))),
-            _ => return Err(()), // axiomas, teoremas e tipos: o kernel normal cuida
+            _ => return Err(()), // axioms, theorems and types: the regular kernel handles them
         })
     }
 
@@ -368,7 +368,7 @@ impl<'a> Machine<'a> {
         match &self.env.consts[c as usize].kind {
             Kind::Ctor(_, _, np, nf) => np + nf,
             Kind::Rec(_, np, ni, nm, _) => np + 1 + nm + ni + 1,
-            _ => 2, // operações binárias de Nat
+            _ => 2, // binary Nat operations
         }
     }
 
@@ -411,14 +411,14 @@ impl<'a> Machine<'a> {
         }
     }
 
-    // ι: o recursor `c` com a premissa maior já avaliada para `major`.
+    // ι: the recursor `c` with the major premise already evaluated to `major`.
     fn iota(&mut self, c: u32, ls: &Rc<Vec<Level>>, args: Vec<Th>, major: Val) -> R<St> {
         let env = self.env;
         let (ind, np, nm, rules) = match &env.consts[c as usize].kind {
             Kind::Rec(ind, np, _, nm, rules) => (*ind, *np, *nm, rules),
             _ => return Err(()),
         };
-        // os argumentos da regra: parâmetros, motivo, menores e os campos do construtor
+        // the rule's arguments: parameters, motive, minor premises and the constructor fields
         let mut all: Vec<Th> = Vec::with_capacity(np + 1 + nm + 2);
         all.extend(args[..np + 1 + nm].iter().cloned());
         let cidx: usize = match major {
@@ -472,7 +472,7 @@ impl<'a> Machine<'a> {
         Ok(St::Eval(code, None))
     }
 
-    // Os dois valores são o mesmo dado de primeira ordem? `true` só com certeza; o resto é `Err` ou `false`.
+    // Are the two values the same first-order data? `true` only when certain; otherwise `Err` or `false`.
     fn same(&mut self, a: Val, b: Val) -> R<bool> {
         let mut work: Vec<(Th, Th)> = Vec::new();
         let mut x = a;
@@ -490,7 +490,7 @@ impl<'a> Machine<'a> {
                     }
                     match &self.env.consts[c as usize].kind {
                         Kind::Ctor(_, _, 0, _) => {}
-                        _ => return Err(()), // com parâmetros (tipos): o kernel normal compara
+                        _ => return Err(()), // with parameters (types): the regular kernel compares
                     }
                     let mut i = 0;
                     while i < xs.len() {
@@ -512,8 +512,8 @@ impl<'a> Machine<'a> {
 }
 
 impl<'a> Machine<'a> {
-    // O indutivo vive em `Type`, nunca em `Prop`? Só nesse caso construtores diferentes provam que dois termos
-    // são diferentes: em `Prop` a irrelevância de provas iguala quaisquer dois.
+    // Does the inductive live in `Type`, never in `Prop`? Only then do different constructors prove two terms
+    // different: in `Prop`, proof irrelevance makes any two equal.
     fn in_type(&self, ind: u32) -> bool {
         let mut t = &self.env.consts[ind as usize].ty;
         while let K::Pi(_, b) = &t.k {
@@ -533,10 +533,10 @@ impl<'a> Machine<'a> {
     }
 }
 
-// `a` e `b` são fechados (sem variáveis livres, ligadas soltas ou universos abertos).
-// `Some(true)`: os dois reduzem ao mesmo dado. `Some(false)`: reduzem a literais diferentes, ou a construtores
-// diferentes de um tipo que não é `Prop`, e o kernel chegaria à mesma resposta. `None`: não sei, quem decide é o
-// kernel normal.
+// `a` and `b` are closed (no free variables, loose bound variables or open universes).
+// `Some(true)`: both reduce to the same data. `Some(false)`: they reduce to different literals, or to different
+// constructors of a type that is not `Prop`, and the kernel would reach the same answer. `None`: unknown; the
+// regular kernel decides.
 pub fn closed_def_eq(env: &Env0, a: &E, b: &E) -> Option<bool> {
     let mut rules = Vec::with_capacity(env.consts.len());
     rules.resize_with(env.consts.len(), Vec::new);

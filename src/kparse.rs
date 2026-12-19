@@ -1,6 +1,6 @@
-// Sintaxe core: o prelúdio é escrito nela e cada declaração passa pelo kernel.
+// Core syntax: the prelude is written in it and every declaration goes through the kernel.
 //
-// Tudo é explícito, sem argumentos implícitos nem inferência de universos:
+// Everything is explicit, with no implicit arguments and no universe inference:
 //   inductive N.{u} (a : A) : T where | c : C ...      def n.{u} : T := v      theorem n : P := p      axiom n : T
 //   fun (x y : A) => b      (x : A) → B      A → B      f a b      Sort l      Type l      Prop      c.{l, ...}
 
@@ -14,7 +14,7 @@ struct P<'a> {
     pos: usize,
     env: &'a mut Env,
     lparams: Vec<String>,
-    locals: Vec<String>, // binders em escopo; o último é BVar 0
+    locals: Vec<String>, // binders in scope; the last one is BVar 0
 }
 
 impl<'a> P<'a> {
@@ -30,7 +30,7 @@ impl<'a> P<'a> {
 
     fn fail<T>(&self, msg: &str) -> Result<T, String> {
         let t = &self.toks[self.pos];
-        Err(format!("linha {}:{}: {}", t.line, t.col + 1, msg))
+        Err(format!("line {}:{}: {}", t.line, t.col + 1, msg))
     }
 
     fn is_sym(&self, s: &str) -> bool {
@@ -52,20 +52,20 @@ impl<'a> P<'a> {
             self.bump();
             Ok(())
         } else {
-            self.fail(&format!("esperava `{}`", s))
+            self.fail(&format!("expected `{}`", s))
         }
     }
 
     fn ident(&mut self) -> Result<String, String> {
         let s = match self.cur() {
             Tok::Ident(s) => s.clone(),
-            _ => return self.fail("esperava um nome"),
+            _ => return self.fail("expected a name"),
         };
         self.bump();
         Ok(s)
     }
 
-    // ------------------------------------------------------------------------------------- universos
+    // ------------------------------------------------------------------------------------- universes
 
     fn level(&mut self) -> Result<Level, String> {
         let mut l = self.level_atom()?;
@@ -73,7 +73,7 @@ impl<'a> P<'a> {
             self.bump();
             let k = match self.cur() {
                 Tok::Num(k) => *k,
-                _ => return self.fail("esperava um número depois de `+`"),
+                _ => return self.fail("expected a number after `+`"),
             };
             self.bump();
             let mut i = 0;
@@ -110,7 +110,7 @@ impl<'a> P<'a> {
             }
             i += 1;
         }
-        self.fail(&format!("universo desconhecido `{}`", s))
+        self.fail(&format!("unknown universe `{}`", s))
     }
 
     fn starts_level(&self) -> bool {
@@ -124,7 +124,7 @@ impl<'a> P<'a> {
         }
     }
 
-    // `Sort (max 1 u)` × `Type (...)`: um parêntese abre um universo se começar com max/imax/número/parâmetro.
+    // `Sort (max 1 u)` vs `Type (...)`: a parenthesis opens a universe if it starts with max/imax/a number/a parameter.
     fn paren_is_level(&self) -> bool {
         if self.pos + 1 >= self.toks.len() {
             return false;
@@ -137,7 +137,7 @@ impl<'a> P<'a> {
         }
     }
 
-    // ------------------------------------------------------------------------------------- termos
+    // ------------------------------------------------------------------------------------- terms
 
     fn expr(&mut self) -> Result<E, String> {
         if self.is_word("fun") {
@@ -164,7 +164,7 @@ impl<'a> P<'a> {
         Ok(a)
     }
 
-    // Os binders já estão em `locals` junto com seus tipos em `btys`; fecha o corpo.
+    // The binders are already in `locals`, with their types in `btys`; closes the body.
     fn close(&mut self, tys: Vec<E>, body: &mut E, lam: bool) -> E {
         let mut r = body.clone();
         let mut k = tys.len();
@@ -190,7 +190,7 @@ impl<'a> P<'a> {
         false
     }
 
-    // Lê grupos `(x y : A)` e deixa os nomes em `locals`; devolve o tipo de cada binder.
+    // Reads groups `(x y : A)` and leaves the names in `locals`; returns the type of each binder.
     fn binders(&mut self) -> Result<Vec<E>, String> {
         let mut tys: Vec<E> = Vec::new();
         while self.is_sym("(") && self.is_binder_group() {
@@ -202,7 +202,7 @@ impl<'a> P<'a> {
             self.bump();
             let t = self.expr()?;
             self.expect_sym(")")?;
-            // o tipo é escrito no escopo de antes do grupo; cada binder seguinte o vê deslocado
+            // the type is written in the scope before the group; each following binder sees it shifted
             let mut j = 0;
             for n in names {
                 tys.push(lift(&t, j));
@@ -211,7 +211,7 @@ impl<'a> P<'a> {
             }
         }
         if tys.is_empty() {
-            return self.fail("esperava `(x : A)`");
+            return self.fail("expected `(x : A)`");
         }
         Ok(tys)
     }
@@ -253,15 +253,15 @@ impl<'a> P<'a> {
         }
         let s = self.ident()?;
         if s.as_str() == "proj" {
-            // proj Estrutura i e  (i começa em 0)
+            // proj Structure i e  (i starts at 0)
             let st = self.ident()?;
             let st = match self.env.find(st.as_str()) {
                 Some(c) => c,
-                None => return self.fail(&format!("`{}` não está definida", st)),
+                None => return self.fail(&format!("`{}` is not defined", st)),
             };
             let i = match self.cur() {
                 Tok::Num(i) => *i as u32,
-                _ => return self.fail("esperava o índice do campo"),
+                _ => return self.fail("expected the field index"),
             };
             self.bump();
             let x = self.atom()?;
@@ -287,7 +287,7 @@ impl<'a> P<'a> {
         }
         let c = match self.env.find(s.as_str()) {
             Some(c) => c,
-            None => return self.fail(&format!("`{}` não está definida", s)),
+            None => return self.fail(&format!("`{}` is not defined", s)),
         };
         let mut ls: Vec<Level> = Vec::new();
         if self.is_sym(".{") {
@@ -301,7 +301,7 @@ impl<'a> P<'a> {
         }
         if ls.len() != self.env.consts[c as usize].lparams.len() {
             return self.fail(&format!(
-                "`{}` espera {} universos",
+                "`{}` expects {} universes",
                 s,
                 self.env.consts[c as usize].lparams.len()
             ));
@@ -309,7 +309,7 @@ impl<'a> P<'a> {
         Ok(mk_const(c, Rc::new(ls)))
     }
 
-    // ------------------------------------------------------------------------------------- declarações
+    // ------------------------------------------------------------------------------------- declarations
 
     fn lparam_names(&mut self) -> Result<Vec<String>, String> {
         let mut v: Vec<String> = Vec::new();
@@ -339,11 +339,11 @@ impl<'a> P<'a> {
             self.expect_sym(":")?;
             let body = self.expr()?;
             if !self.is_word("where") {
-                return self.fail("esperava `where`");
+                return self.fail("expected `where`");
             }
             self.bump();
-            // O indutivo precisa estar no ambiente para os construtores o citarem: o kernel o registra antes
-            // de checá-los, então aqui só lemos os tipos com um nome provisório.
+            // The inductive must be in the environment for the constructors to mention it: the kernel registers it before
+            // checking them, so here we only read the types under a placeholder name.
             let ity = wrap_pis(&ptys, &body);
             let mut ctors: Vec<(String, E)> = Vec::new();
             let placeholder = self.env.reserve(name.as_str(), lps.clone(), ity.clone());
@@ -368,7 +368,7 @@ impl<'a> P<'a> {
         let val = self.expr()?;
         let is_thm = kw.as_str() == "theorem";
         if !is_thm && kw.as_str() != "def" {
-            return self.fail(&format!("declaração desconhecida `{}`", kw));
+            return self.fail(&format!("unknown declaration `{}`", kw));
         }
         self.env.add_defn(name.as_str(), lps, ty, val, is_thm, true)?;
         Ok(())
@@ -389,7 +389,7 @@ fn wrap_pis(tys: &[E], body: &E) -> E {
     r
 }
 
-// Desloca as variáveis soltas de `e` em `by` (o tipo de um grupo `(x y : A)` visto pelo y).
+// Shifts the loose variables of `e` by `by` (the type of a group `(x y : A)` as seen by y).
 fn lift(e: &E, by: u32) -> E {
     if by == 0 || e.lbr == 0 {
         return e.clone();

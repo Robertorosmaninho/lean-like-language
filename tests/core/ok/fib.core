@@ -1,4 +1,4 @@
--- fib por brecOn, como o Lean compila `| 0 => 0 | 1 => 1 | n + 2 => fib n + fib (n + 1)`
+-- fib via brecOn, as Lean compiles `| 0 => 0 | 1 => 1 | n + 2 => fib n + fib (n + 1)`
 def fib : Nat → Nat := fun (t : Nat) =>
   Nat.brecOn.{1} (fun (x : Nat) => Nat) t
     (fun (n : Nat) (b : Nat.below.{1} (fun (x : Nat) => Nat) n) =>

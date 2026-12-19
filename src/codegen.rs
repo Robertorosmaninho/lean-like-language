@@ -1,14 +1,14 @@
-// Backend nativo: gera C a partir da AST (o papel do `lean -c`), para ser compilado pelo `lllc` (o do `leanc`).
+// Native backend: generates C from the AST (the role of `lean -c`), to be compiled by `lllc` (the role of `leanc`).
 //
-// 1. Baixa cada definição para uma IR em forma A-normal com árvores de decisão (os `match` viram testes em cascata,
-//    `&&`/`||` viram desvios, como os `macro_inline` do Lean).
-// 2. Infere quais parâmetros são emprestados, como o Borrow.lean do Lean: um parâmetro é próprio se for consumido
-//    (guardado num construtor, devolvido, passado a um parâmetro próprio, reaproveitado) ou se isso preserva uma
-//    chamada de cauda; os demais são emprestados e não custam incrementos.
-// 3. Emite C com contagem de referências explícita: incrementa antes de consumir o que ainda vai ser usado e
-//    decrementa assim que um valor morre. Ao desmontar uma célula única que morre, os campos são movidos sem tocar
-//    nas contagens e a célula é reaproveitada no próximo `::` do mesmo ramo (o reset/reuse do Lean).
-// 4. Chamadas recursivas de cauda viram laços.
+// 1. Lowers each definition to an A-normal-form IR with decision trees (`match` becomes cascaded tests,
+//    `&&`/`||` become branches, like Lean's `macro_inline`).
+// 2. Infers which parameters are borrowed, like Lean's Borrow.lean: a parameter is owned if it is consumed
+//    (stored in a constructor, returned, passed to an owned parameter, reused) or if that preserves a
+//    tail call; the rest are borrowed and cost no increments.
+// 3. Emits C with explicit reference counting: increments before consuming something that is still used later and
+//    decrements as soon as a value dies. When destructuring a unique cell that dies, the fields are moved without
+//    touching the counts and the cell is reused by the next `::` in the same branch (Lean's reset/reuse).
+// 4. Recursive tail calls become loops.
 
 use crate::nat::Nat;
 use crate::syntax::*;
@@ -19,7 +19,7 @@ type V = u32;
 #[derive(Clone)]
 enum Atom {
     Var(V),
-    Nat(u64), // escalar; os grandes são `Rhs::BigLit`
+    Nat(u64), // scalar; big ones are `Rhs::BigLit`
     Bool(bool),
     Nil,
 }
@@ -43,7 +43,7 @@ enum Rhs {
     Call(usize, Vec<Atom>),
     Cons(Atom, Atom),
     BigLit(String),
-    Join(Box<Body>), // um `if`/`match` fora de posição de cauda: os `Ret` do corpo atribuem a variável
+    Join(Box<Body>), // an `if`/`match` outside tail position: the body's `Ret`s assign the variable
 }
 
 enum Body {
@@ -51,7 +51,7 @@ enum Body {
     If(Atom, Box<Body>, Box<Body>),
     CaseNat(V, Box<Body>, V, Box<Body>),       // x = 0 ? z : (p := x - 1; s)
     CaseList(V, Box<Body>, V, V, Box<Body>),   // x = [] ? n : (h :: t := x; c)
-    Print(Atom, bool, Box<Body>),              // IO.println (toString a); bool: a é Bool
+    Print(Atom, bool, Box<Body>),              // IO.println (toString a); bool: a is a Bool
     Ret(Atom),
     Unreachable,
 }
@@ -64,7 +64,7 @@ struct Fun {
     owned: Vec<bool>,
 }
 
-// ----------------------------------------------------------------------------------------- baixar para a IR
+// ----------------------------------------------------------------------------------------- lowering to the IR
 
 struct CRow<'p> {
     pats: Vec<MP>,
@@ -77,11 +77,11 @@ struct Lower<'a> {
     vtys: &'a mut Vec<Ty>,
     env: Vec<(String, V)>,
     lets: Vec<(V, Rhs)>,
-    depth: usize,                 // 1 no nível de cima do corpo; os ramos ficam mais fundo
-    closed: HashMap<String, V>,   // termos fechados já calculados no nível de cima, para reusar (CSE)
+    depth: usize,                 // 1 at the body's top level; branches are deeper
+    closed: HashMap<String, V>,   // closed terms already computed at the top level, for reuse (CSE)
 }
 
-// Termo fechado: só literais e outros termos fechados. O Lean extrai esses termos e calcula cada um uma vez só.
+// Closed term: only literals and other closed terms. Lean extracts these terms and computes each one only once.
 fn closed_key(rhs: &Rhs, closed: &HashMap<String, V>) -> Option<String> {
     let vals: HashSet<V> = closed.values().cloned().collect();
     let atom = |a: &Atom| -> Option<String> {
@@ -154,7 +154,7 @@ impl<'a> Lower<'a> {
         Atom::Var(x)
     }
 
-    // Corpo em posição de cauda; devolve também o tipo do resultado.
+    // Body in tail position; also returns the result type.
     fn tail(&mut self, e: &Expr) -> Result<(Body, Ty), String> {
         let saved = std::mem::replace(&mut self.lets, Vec::new());
         self.depth += 1;
@@ -184,12 +184,12 @@ impl<'a> Lower<'a> {
                     let v = match a {
                         Atom::Var(v) => v,
                         other => {
-                            // casar um literal: dá um nome a ele
+                            // matching on a literal: give it a name
                             let x = self.fresh(t.clone());
                             let rhs = match other {
                                 Atom::Nat(n) => Rhs::Prim(Prim::Add, vec![Atom::Nat(n), Atom::Nat(0)]),
                                 Atom::Bool(b) => Rhs::Prim(Prim::BoolEq, vec![Atom::Bool(b), Atom::Bool(true)]),
-                                _ => Rhs::Cons(Atom::Nat(0), Atom::Nil), // não acontece: [] não é escrutinado assim
+                                _ => Rhs::Cons(Atom::Nat(0), Atom::Nil), // does not happen: [] is never scrutinized this way
                             };
                             self.lets.push((x, rhs));
                             x
@@ -219,7 +219,7 @@ impl<'a> Lower<'a> {
                 Ok((body, Ty::Bool))
             }
             Expr::Do(stmts) => self.io_block(stmts.iter().collect()),
-            Expr::App(f, _) if f.as_str() == "IO.println" => self.io_block(vec![e]), // `main` sem `do`
+            Expr::App(f, _) if f.as_str() == "IO.println" => self.io_block(vec![e]), // `main` without `do`
             _ => {
                 let (a, t) = self.val(e)?;
                 Ok((Body::Ret(a), t))
@@ -227,16 +227,16 @@ impl<'a> Lower<'a> {
         }
     }
 
-    // Uma sequência de `IO.println (toString e)`, o único IO do subconjunto.
+    // A sequence of `IO.println (toString e)`, the only IO in the subset.
     fn io_block(&mut self, stmts: Vec<&Expr>) -> Result<(Body, Ty), String> {
         let mut items: Vec<(Atom, bool)> = Vec::new();
         for s in stmts {
             let arg = match s {
                 Expr::App(f, a) if f.as_str() == "IO.println" && a.len() == 1 => match &a[0] {
                     Expr::App(g, b) if g.as_str() == "toString" && b.len() == 1 => &b[0],
-                    _ => return Err("o backend C só aceita `IO.println (toString e)`".to_string()),
+                    _ => return Err("the C backend only accepts `IO.println (toString e)`".to_string()),
                 },
-                _ => return Err("o backend C só aceita `IO.println (toString e)` em `main`".to_string()),
+                _ => return Err("the C backend only accepts `IO.println (toString e)` in `main`".to_string()),
             };
             let (a, t) = self.val(arg)?;
             items.push((a, t == Ty::Bool));
@@ -274,7 +274,7 @@ impl<'a> Lower<'a> {
                 }
                 let (idx, _, ret) = match self.sigs.get(name.as_str()) {
                     Some(s) => (s.0, s.1.clone(), s.2.clone()),
-                    None => return Err(format!("o backend C não sabe compilar `{}` aqui", name)),
+                    None => return Err(format!("the C backend cannot compile `{}` here", name)),
                 };
                 let mut atoms: Vec<Atom> = Vec::new();
                 for a in args {
@@ -291,12 +291,12 @@ impl<'a> Lower<'a> {
                 let (body, t) = self.tail(e)?;
                 Ok((self.bind(Rhs::Join(Box::new(body)), t.clone()), t))
             }
-            Expr::Do(_) => Err("`do` só pode aparecer como corpo de `main`".to_string()),
+            Expr::Do(_) => Err("`do` can only appear as the body of `main`".to_string()),
         }
     }
 
     fn bin(&mut self, op: Op, a: &Expr, b: &Expr) -> Result<(Atom, Ty), String> {
-        // `&&` e `||` avaliam o segundo lado só se preciso (no Lean, `and`/`or` são macro_inline)
+        // `&&` and `||` evaluate the second operand only if needed (in Lean, `and`/`or` are macro_inline)
         if op == Op::And || op == Op::Or {
             let (x, _) = self.val(a)?;
             let (y, _) = self.tail(b)?;
@@ -327,7 +327,7 @@ impl<'a> Lower<'a> {
                 }
                 return Ok((self.bind(Rhs::Prim(Prim::Not, vec![r]), Ty::Bool), Ty::Bool));
             }
-            _ => return Err("operador inesperado no backend C".to_string()),
+            _ => return Err("unexpected operator in the C backend".to_string()),
         };
         Ok((self.bind(Rhs::Prim(p, args), t.clone()), t))
     }
@@ -417,7 +417,7 @@ impl<'a> Lower<'a> {
     }
 }
 
-// Construtores: 0 false, 1 true, 2 zero, 3 succ, 4 nil, 5 cons.
+// Constructors: 0 false, 1 true, 2 zero, 3 succ, 4 nil, 5 cons.
 fn spec<'p>(row: &CRow<'p>, c: usize, k: u8, x: V) -> Result<Option<CRow<'p>>, String> {
     let arity = match k {
         3 => 1,
@@ -476,7 +476,7 @@ fn spec<'p>(row: &CRow<'p>, c: usize, k: u8, x: V) -> Result<Option<CRow<'p>>, S
     Ok(Some(CRow { pats, binds, body: row.body }))
 }
 
-// ----------------------------------------------------------------------------------------- análises
+// ----------------------------------------------------------------------------------------- analyses
 
 fn atom_var(a: &Atom, out: &mut HashSet<V>) {
     if let Atom::Var(v) = a {
@@ -484,7 +484,7 @@ fn atom_var(a: &Atom, out: &mut HashSet<V>) {
     }
 }
 
-// Variáveis livres de um corpo.
+// Free variables of a body.
 fn fv(b: &Body, out: &mut HashSet<V>) {
     match b {
         Body::Let(x, rhs, rest) => {
@@ -549,7 +549,7 @@ fn fvs(b: &Body) -> HashSet<V> {
     s
 }
 
-// Há um `::` em posição de cauda (fora de junções) para reaproveitar a célula?
+// Is there a `::` in tail position (outside joins) that can reuse the cell?
 fn reuse_site(b: &Body) -> bool {
     match b {
         Body::Let(_, Rhs::Cons(_, _), _) => true,
@@ -586,7 +586,7 @@ impl<'a> Borrow<'a> {
                                 if self.owned[*g][i] {
                                     self.req.insert(*v);
                                 } else if tail_self && (self.fresh.contains(v) || self.req.contains(v)) {
-                                    // preservar a chamada de cauda: o parâmetro recebe um valor próprio
+                                    // preserve the tail call: the parameter receives an owned value
                                     self.req.insert(PARAM_MARK + i as V);
                                 }
                             }
@@ -632,7 +632,7 @@ fn infer_borrow(funs: &mut [Fun], vtys: &[Ty]) {
         let mut fi = 0;
         while fi < funs.len() {
             let mut bw = Borrow { owned: &owned, me: fi, req: HashSet::new(), parents: Vec::new(), fresh: HashSet::new() };
-            // dois passes: o segundo vê o `req` do primeiro (para a regra da chamada de cauda)
+            // two passes: the second sees the first one's `req` (for the tail-call rule)
             bw.walk(&funs[fi].body, false);
             bw.walk(&funs[fi].body, false);
             let mut req = bw.req;
@@ -676,12 +676,12 @@ fn infer_borrow(funs: &mut [Fun], vtys: &[Ty]) {
     }
 }
 
-// ----------------------------------------------------------------------------------------- emitir C
+// ----------------------------------------------------------------------------------------- emitting C
 
 #[derive(Clone)]
 struct St {
-    owned: Vec<V>, // ordenado, para a saída ser determinística
-    token: Option<V>, // célula `ru{x}` disponível para o próximo `::` deste ramo
+    owned: Vec<V>, // sorted, so the output is deterministic
+    token: Option<V>, // cell `ru{x}` available for the next `::` in this branch
 }
 
 impl St {
@@ -771,7 +771,7 @@ impl<'a> Emit<'a> {
         }
     }
 
-    // Consome `a` (vai para um construtor, um parâmetro próprio ou o resultado).
+    // Consumes `a` (it goes into a constructor, an owned parameter or the result).
     fn consume(&mut self, a: &Atom, st: &mut St, keep: &HashSet<V>, ind: usize) {
         if let Atom::Var(v) = a {
             if !self.obj_var(*v) {
@@ -916,7 +916,7 @@ impl<'a> Emit<'a> {
         }
     }
 
-    // Um ramo começa soltando o que morreu nele; `born` são variáveis próprias criadas na entrada do ramo.
+    // A branch starts by releasing what died in it; `born` are owned variables created on entry to the branch.
     fn branch(&mut self, b: &Body, st: &St, live: &HashSet<V>, dest: Option<V>, ind: usize, born: &[V]) {
         let mut st2 = st.clone();
         for v in born {
@@ -945,7 +945,7 @@ impl<'a> Emit<'a> {
             st.token = None;
             let mut st2 = st.clone();
             self.body(j, &mut st2, &needed, Some(x), ind);
-            // depois da junção, ficam próprias só as que seguem vivas (os ramos soltaram as outras)
+            // after the join, only those still live stay owned (the branches released the others)
             st.owned.retain(|v| needed.contains(v));
             st.token = saved_token;
             if is_obj(&self.vtys[x as usize]) {
@@ -962,7 +962,7 @@ impl<'a> Emit<'a> {
             self.plain_let(x, rhs, st, &needed, ind);
         }
         if !used && st.has(x) {
-            // valor nunca usado (o cálculo fica, pelo efeito de alocar e por fidelidade)
+            // value never used (the computation stays, for its allocation effect and for fidelity)
             self.line(ind, format!("lll_dec({});", var(x)).as_str());
             st.take(x);
         }
@@ -1000,7 +1000,7 @@ impl<'a> Emit<'a> {
                     }
                     i += 1;
                 }
-                // consome os próprios; quem também é emprestado nesta chamada ou segue vivo ganha um inc
+                // consumes the owned ones; any that is also borrowed in this call or stays live gets an inc
                 let mut keep = needed.clone();
                 for v in &borrowed {
                     keep.insert(*v);
@@ -1053,7 +1053,7 @@ impl<'a> Emit<'a> {
         if is_obj(&t) {
             st.give(x);
         }
-        // emprestados que morreram aqui
+        // borrowed values that died here
         let dead: Vec<V> = borrowed.iter().filter(|v| st.has(**v) && !needed.contains(v)).cloned().collect();
         let mut dead = dead;
         dead.sort();
@@ -1070,7 +1070,7 @@ impl<'a> Emit<'a> {
             if !owned[i] {
                 if let Atom::Var(v) = &args[i] {
                     if st.has(*v) {
-                        return false; // um temporário próprio num parâmetro emprestado vazaria
+                        return false; // an owned temporary in a borrowed parameter would leak
                     }
                 }
             }
@@ -1084,7 +1084,7 @@ impl<'a> Emit<'a> {
         let owned = self.funs[me].owned.clone();
         let params = self.funs[me].params.clone();
         let mut keep: HashSet<V> = HashSet::new();
-        // um argumento repetido em posições próprias precisa de um inc a mais
+        // an argument repeated in owned positions needs an extra inc
         let mut i = 0;
         while i < args.len() {
             if owned[i] {
@@ -1170,7 +1170,7 @@ impl<'a> Emit<'a> {
     }
 }
 
-// Gera o arquivo C inteiro a partir do programa já checado pelo kernel.
+// Generates the whole C file from the program already checked by the kernel.
 pub fn emit(prog: &Program) -> Result<String, String> {
     let mut sigs: HashMap<String, (usize, Vec<Ty>, Ty)> = HashMap::new();
     let mut i = 0;
@@ -1184,7 +1184,7 @@ pub fn emit(prog: &Program) -> Result<String, String> {
     let mut funs: Vec<Fun> = Vec::new();
     for f in &prog.funcs {
         if f.ret == Ty::Io && f.name.as_str() != "main" {
-            return Err(format!("o backend C só aceita IO em `main` (`{}`)", f.name));
+            return Err(format!("the C backend only accepts IO in `main` (`{}`)", f.name));
         }
         let mut lw = Lower { sigs: &sigs, vtys: &mut vtys, env: Vec::new(), lets: Vec::new(), depth: 0, closed: HashMap::new() };
         let mut params: Vec<V> = Vec::new();
@@ -1195,13 +1195,13 @@ pub fn emit(prog: &Program) -> Result<String, String> {
         }
         let (body, _) = match lw.tail(&f.body) {
             Ok(b) => b,
-            Err(e) => return Err(format!("em `{}`: {}", f.name, e)),
+            Err(e) => return Err(format!("in `{}`: {}", f.name, e)),
         };
         let owned = params.iter().map(|_| false).collect();
         funs.push(Fun { name: f.name.clone(), params, ret: f.ret.clone(), body, owned });
     }
     infer_borrow(&mut funs, &vtys);
-    let mut out = String::from("/* gerado pelo lll */\n#include \"lll.h\"\n\n");
+    let mut out = String::from("/* generated by lll */\n#include \"lll.h\"\n\n");
     for f in &funs {
         if f.name.as_str() == "main" {
             continue;

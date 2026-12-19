@@ -1,4 +1,4 @@
-// O interpretador de `lll run` (o equivalente do `lean --run`): compila a AST para uma IR com slots e a executa.
+// The interpreter behind `lll run` (the equivalent of `lean --run`): compiles the AST to a slot-based IR and executes it.
 
 use crate::nat::Nat;
 use crate::syntax::*;
@@ -6,7 +6,7 @@ use std::rc::Rc;
 
 const NONE: usize = usize::MAX;
 
-// ------------------------------------------------------------------------------------- valores
+// ------------------------------------------------------------------------------------------ values
 
 #[derive(Clone)]
 enum Value {
@@ -76,7 +76,7 @@ fn show(v: &Value) -> String {
 fn as_bool(v: &Value) -> Result<bool, String> {
     match v {
         Value::Bool(b) => Ok(*b),
-        _ => Err("esperava um Bool".to_string()),
+        _ => Err("expected a Bool".to_string()),
     }
 }
 
@@ -89,7 +89,7 @@ fn arith(op: Op, x: &Value, y: &Value) -> Result<Value, String> {
     }
     let (a, b) = match (x, y) {
         (Value::Nat(a), Value::Nat(b)) => (a, b),
-        _ => return Err("aritmética em algo que não é Nat".to_string()),
+        _ => return Err("arithmetic on something that is not a Nat".to_string()),
     };
     match op {
         Op::Add => Ok(Value::Nat(a.add(b))),
@@ -101,11 +101,11 @@ fn arith(op: Op, x: &Value, y: &Value) -> Result<Value, String> {
         Op::Lt => Ok(Value::Bool(!b.le(a))),
         Op::Ge => Ok(Value::Bool(b.le(a))),
         Op::Gt => Ok(Value::Bool(!a.le(b))),
-        _ => Err("operador inesperado".to_string()),
+        _ => Err("unexpected operator".to_string()),
     }
 }
 
-// ------------------------------------------------------------------------- compilação para IR
+// ------------------------------------------------------------------------------- compilation to IR
 
 enum Ir {
     Nat(Nat),
@@ -132,7 +132,7 @@ enum IrPat {
     Any,
     Bind(usize),
     Nat(u64),
-    Succ(usize, u64), // slot (ou NONE) e k
+    Succ(usize, u64), // slot (or NONE) and k
     Nil,
     Cons(Box<IrPat>, Box<IrPat>),
     Bool(bool),
@@ -227,7 +227,7 @@ impl<'a> Compiler<'a> {
                     i += 1;
                 }
                 if idx == NONE {
-                    return Err(format!("nome desconhecido `{}`", name));
+                    return Err(format!("unknown name `{}`", name));
                 }
                 let mut out = Vec::new();
                 for a in args {
@@ -272,7 +272,7 @@ pub fn compile(p: &Program) -> Result<Vec<IrFunc>, String> {
     Ok(out)
 }
 
-// ------------------------------------------------------------------------------ interpretador
+// ------------------------------------------------------------------------------------- interpreter
 
 struct Vm<'a> {
     funcs: &'a [IrFunc],
@@ -396,7 +396,7 @@ impl<'a> Vm<'a> {
                         }
                     }
                 }
-                Err("nenhum padrão casou".to_string())
+                Err("no pattern matched".to_string())
             }
             Ir::ToString(x) => {
                 let v = self.run(x, base)?;
@@ -427,7 +427,7 @@ pub fn run_main(p: &Program, ir: &[IrFunc]) -> Result<(), String> {
         i += 1;
     }
     if idx == NONE {
-        return Err("o arquivo não tem `main`".to_string());
+        return Err("the file has no `main`".to_string());
     }
     let mut vm = Vm { funcs: ir, stack: Vec::new() };
     while vm.stack.len() < ir[idx].nslots {

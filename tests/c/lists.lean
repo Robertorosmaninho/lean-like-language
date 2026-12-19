@@ -1,4 +1,4 @@
--- Listas compartilhadas, únicas, aninhadas e de Bool: exercita a contagem de referências e o reaproveitamento.
+-- Shared, unique, nested and Bool lists: exercises reference counting and cell reuse.
 def app : List Nat → List Nat → List Nat
   | [], ys => ys
   | x :: xs, ys => x :: app xs ys

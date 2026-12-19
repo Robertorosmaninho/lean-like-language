@@ -1,5 +1,5 @@
--- `!b` com a precedência do Lean: pega `==` (`!1 == 2` é `!(1 == 2)`), mas não `&&` (`!false && false` é
--- `(!false) && false`). Os teoremas foram conferidos no Lean 4.37.1.
+-- `!b` with Lean's precedence: it captures `==` (`!1 == 2` is `!(1 == 2)`), but not `&&` (`!false && false` is
+-- `(!false) && false`). The theorems were verified in Lean 4.37.1.
 def odd : Nat → Bool
   | 0 => false
   | n + 1 => !odd n

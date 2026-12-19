@@ -1,10 +1,10 @@
-// Léxico compartilhado pela sintaxe de superfície (Lean) e pela sintaxe core do prelúdio.
+// Lexer shared by the surface syntax (Lean) and the core syntax of the prelude.
 
 #[derive(Clone, PartialEq)]
 pub enum Tok {
     Ident(String),
     Num(u64),
-    Big(String), // literal que não cabe em u64
+    Big(String), // literal that does not fit in u64
     Sym(String),
     Eof,
 }
@@ -14,7 +14,7 @@ pub struct Token {
     pub tok: Tok,
     pub line: usize,
     pub col: usize,
-    pub first: bool, // primeiro token da linha (o layout do Lean depende disso)
+    pub first: bool, // first token of the line (Lean's layout depends on it)
 }
 
 const SYMS: [&str; 32] = [
@@ -76,7 +76,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             let mut depth = 0;
             loop {
                 if i + 1 >= cs.len() {
-                    return Err(format!("linha {}: comentário sem fim", line));
+                    return Err(format!("line {}: unterminated comment", line));
                 }
                 if cs[i] == '/' && cs[i + 1] == '-' {
                     depth += 1;
@@ -129,7 +129,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             while i < cs.len()
                 && (cs[i].is_alphanumeric() || cs[i] == '_' || cs[i] == '.' || cs[i] == '\'')
             {
-                // `Nome.{u}`: o ponto antes de `{` abre a lista de universos
+                // `Name.{u}`: the dot before `{` opens the universe list
                 if cs[i] == '.' && i + 1 < cs.len() && cs[i + 1] == '{' {
                     break;
                 }
@@ -147,7 +147,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
                 }
             }
             if found.is_empty() {
-                return Err(format!("linha {}:{}: caractere inesperado '{}'", line, col + 1, c));
+                return Err(format!("line {}:{}: unexpected character '{}'", line, col + 1, c));
             }
             let n = found.chars().count();
             i += n;

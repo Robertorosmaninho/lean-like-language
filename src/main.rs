@@ -19,6 +19,7 @@ mod interp;
 mod kernel;
 mod kparse;
 mod lex;
+mod machine;
 mod nat;
 mod prelude;
 mod syntax;

@@ -1,0 +1,5 @@
+-- em Type, construtores diferentes são diferentes (o contraponto de `irrel` em ok/machine.core)
+inductive TwoT : Type where
+  | a : TwoT
+  | b : TwoT
+theorem bad : Eq.{1} TwoT TwoT.a TwoT.b := Eq.refl.{1} TwoT TwoT.a

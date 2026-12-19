@@ -1,0 +1,4 @@
+-- tem de ser rejeitado (caminho rápido da máquina e o kernel)
+def count : Nat → Nat := fun (n : Nat) =>
+  Nat.rec.{1} (fun (x : Nat) => Nat) 0 (fun (k : Nat) (ih : Nat) => Nat.succ ih) n
+theorem bad : Eq.{1} Nat (proj PProd 0 (PProd.mk.{1, 1} Nat Nat 3 4)) 4 := Eq.refl.{1} Nat 4

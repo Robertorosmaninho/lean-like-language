@@ -1,0 +1,24 @@
+-- Testes do caminho rápido (machine.rs), que avalia termos fechados com uma máquina call-by-need.
+-- Recursão de 100 mil níveis: a máquina guarda a continuação no heap, sem depender da pilha nativa.
+def count : Nat → Nat := fun (n : Nat) =>
+  Nat.rec.{1} (fun (x : Nat) => Nat) 0 (fun (k : Nat) (ih : Nat) => Nat.succ ih) n
+theorem deep : Eq.{1} Nat (count 100000) 100000 :=
+  of_decide_eq_true (Eq.{1} Nat (count 100000) 100000) (Nat.decEq (count 100000) 100000) (Eq.refl.{1} Bool Bool.true)
+-- projeção de uma estrutura construída
+theorem proj1 : Eq.{1} Nat (proj PProd 1 (PProd.mk.{1, 1} Nat Nat 3 (Nat.mul 4 5))) 20 :=
+  of_decide_eq_true (Eq.{1} Nat (proj PProd 1 (PProd.mk.{1, 1} Nat Nat 3 (Nat.mul 4 5))) 20)
+    (Nat.decEq (proj PProd 1 (PProd.mk.{1, 1} Nat Nat 3 (Nat.mul 4 5))) 20) (Eq.refl.{1} Bool Bool.true)
+-- operações de Nat em literais, inclusive as que dão Bool
+theorem ops : Eq.{1} Bool (Nat.ble (Nat.sub 5 7) (Nat.mod 17 (Nat.div 100 7))) Bool.true :=
+  Eq.refl.{1} Bool Bool.true
+-- construtor com parâmetro (List): a máquina não compara tipos e devolve a pergunta ao kernel
+theorem lists : Eq.{1} (List.{0} Nat) (List.cons.{0} Nat (Nat.add 1 1) (List.nil.{0} Nat)) (List.cons.{0} Nat 2 (List.nil.{0} Nat)) :=
+  Eq.refl.{1} (List.{0} Nat) (List.cons.{0} Nat 2 (List.nil.{0} Nat))
+-- um axioma trava a máquina, e o kernel resolve por δ: `Nat.mul k 0` reduz a 0 pela definição
+axiom k : Nat
+theorem stuck : Eq.{1} Nat (Nat.mul k 0) 0 := Eq.refl.{1} Nat 0
+-- em Prop, construtores diferentes são iguais por irrelevância de provas: a máquina não pode dizer "diferentes"
+inductive Two : Prop where
+  | a : Two
+  | b : Two
+theorem irrel : Eq.{0} Two Two.a Two.b := Eq.refl.{0} Two Two.a

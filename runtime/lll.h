@@ -212,6 +212,9 @@ static int lll_nat_cmp_slow(obj a, obj b) {
 
 /* Os argumentos são emprestados; o resultado é novo. */
 LLL_INLINE obj lll_nat_add(obj a, obj b) {
+    /* Soma com a tag e testa o carry. A forma do lean.h (tirar a tag, somar, testar o sinal) mediu 1,55 G contra
+     * 1,12 G ciclos no laço dos primos. No fib as duas ficam dentro do ruído de layout, que só de alinhamento
+     * varia 56-74 M ciclos. */
     obj r;
     if (LLL_LIKELY(lll_is_scalar(a & b)) && !__builtin_add_overflow(a, b - 1, &r)) return r;
     return lll_nat_slow(0, a, b);

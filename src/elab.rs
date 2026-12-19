@@ -511,15 +511,15 @@ impl<'a> Elab<'a> {
         Ok((t, ty))
     }
 
-    fn num(&self, n: u64) -> E {
+    fn num(&self, lit: E) -> E {
         // Lean: OfNat.ofNat Nat n (instOfNatNat n)
-        let lit = mk_lit(Nat::Small(n));
         app(cl(self.ids.of_nat, &[0]), &[c0(self.ids.nat), lit.clone(), app(c0(self.ids.of_nat_inst), &[lit])])
     }
 
     fn expr_core(&mut self, e: &Expr, want: Option<&Ty>) -> Result<(E, Ty), String> {
         match e {
-            Expr::Num(n) => Ok((self.num(*n), Ty::Nat)),
+            Expr::Num(n) => Ok((self.num(mk_lit(Nat::Small(*n))), Ty::Nat)),
+            Expr::BigNum(d) => Ok((self.num(mk_lit(Nat::from_decimal(d.as_str()))), Ty::Nat)),
             Expr::Bool(b) => Ok((c0(if *b { self.ids.btrue } else { self.ids.bfalse }), Ty::Bool)),
             Expr::Nil => match want {
                 Some(Ty::List(t)) => Ok((app(cl(self.ids.nil, &[0]), &[self.kty(t)]), Ty::List(t.clone()))),

@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // Kernel fast path for equality of closed terms: a lazy (call-by-need) Krivine machine.
 //
 // The kernel reduces by substitution: each β instantiates the body, rebuilding the term, and the whnf cache acts as

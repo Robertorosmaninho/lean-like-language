@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // The lll kernel: a dependent type theory in the style of the Lean 4 kernel.
 //
 // Universe parameters, Π, λ, let, constants, inductive types with generated recursors, beta, delta, iota and

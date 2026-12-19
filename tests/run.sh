@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Roberto Rosmaninho
+# SPDX-License-Identifier: Apache-2.0
 # Runs the suite: usage `tests/run.sh LLL_PATH`. Positive tests must pass; negative tests must be rejected.
 set -u
 lll=${1:?usage: tests/run.sh LLL_PATH}

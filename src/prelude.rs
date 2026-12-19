@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // The lll prelude, in core syntax (see kparse.rs). It follows the Lean 4.37 prelude in everything the kernel evaluates
 // when checking `decide` (Decidable as a structure, Bool.rec, the HAdd/OfNat/BEq classes and the Nat instances, brecOn
 // with projections); the differences are marked with "Lean:". Everything here goes through the kernel on every run.

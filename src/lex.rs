@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // Lexer shared by the surface syntax (Lean) and the core syntax of the prelude.
 
 #[derive(Clone, PartialEq)]

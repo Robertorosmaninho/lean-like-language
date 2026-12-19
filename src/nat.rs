@@ -1,3 +1,6 @@
+// Copyright 2026 Roberto Rosmaninho
+// SPDX-License-Identifier: Apache-2.0
+
 // Arbitrary-precision naturals. Values that fit in u64 stay in `Small`, without allocating; the others are
 // little-endian u32 limbs with no trailing zeros, always greater than u64::MAX.
 

@@ -1,4 +1,6 @@
 #!/usr/bin/env bash
+# Copyright 2026 Roberto Rosmaninho
+# SPDX-License-Identifier: Apache-2.0
 # lllc: compiles the C emitted by `lll c` into an executable (the role of `leanc`).
 # With the Lean toolchain installed (elan), it uses the same clang, the same sysroot (Lean's glibc and libgmp.a) and the
 # same codegen flags as `leanc`, so the comparison measures the same C compiler. It only skips linking the Lean

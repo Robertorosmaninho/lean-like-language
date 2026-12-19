@@ -12,6 +12,7 @@ whole binary free of memory errors and undefined behavior.
 ![status: experimental](https://img.shields.io/badge/status-experimental-orange)
 ![written in Rust](https://img.shields.io/badge/written%20in-Rust-b7410e)
 ![proved memory-safe](https://img.shields.io/badge/proved-memory--safe-2ea44f)
+[![License: Apache 2.0](https://img.shields.io/badge/license-Apache%202.0-blue)](LICENSE)
 
 </div>
 
@@ -172,6 +173,13 @@ The suite checks:
 
 Issues and pull requests are welcome; read [CONTRIBUTING.md](CONTRIBUTING.md) first. Good first areas: a missing
 Lean feature from the list above, a benchmark where Lean wins, or a new negative test.
+
+## License
+
+lll is licensed under the [Apache License 2.0](LICENSE), the same license as Lean 4 and Rattle. Redistributions
+and derived works must keep the copyright and attribution notices in [NOTICE](NOTICE).
+
+Copyright 2026 Roberto Rosmaninho.
 
 ## Acknowledgments
 

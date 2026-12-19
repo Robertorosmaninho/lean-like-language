@@ -1,0 +1,7 @@
+module(name = "lll")
+
+bazel_dep(name = "rattle")
+local_path_override(
+    module_name = "rattle",
+    path = "../rattle/rattle",  # um clone de github.com/anthropics/rattle ao lado deste repositório
+)

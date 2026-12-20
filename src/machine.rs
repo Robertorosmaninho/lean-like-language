@@ -25,6 +25,7 @@ use crate::kernel::*;
 use crate::nat::Nat;
 use std::cell::Cell;
 use std::collections::HashMap;
+use std::hash::{BuildHasherDefault, Hasher};
 use std::rc::Rc;
 
 // Compiled code: a kernel term with the arguments split out and the closed subterms already shared.
@@ -93,11 +94,39 @@ fn thunk(t: Ts) -> Th {
 
 type Env0 = crate::kernel::Env;
 
+// Keys here are constant ids and addresses, looked up on every unfolding and ι step: a multiplicative hash, not the
+// default SipHash.
+#[derive(Default)]
+struct IntHasher(u64);
+
+impl Hasher for IntHasher {
+    fn finish(&self) -> u64 {
+        // addresses end in zero bits: fold the well-mixed high half into the low bits that pick the bucket
+        let h = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        h ^ (h >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = self.0.rotate_left(8) ^ (*b as u64);
+        }
+    }
+    fn write_u32(&mut self, n: u32) {
+        self.0 = n as u64;
+    }
+    fn write_usize(&mut self, n: usize) {
+        self.0 = n as u64;
+    }
+}
+
+type IntMap<K, V> = HashMap<K, V, BuildHasherDefault<IntHasher>>;
+
 pub struct Machine<'a> {
     env: &'a Env0,
-    consts: HashMap<u32, Vec<(Rc<Vec<Level>>, Th)>>, // per constant and universes: the thunk of the value
-    closed: HashMap<usize, (E, Rc<C>)>, // per closed subterm (by address; the term is kept alive): its shared thunk
-    rules: HashMap<u32, Vec<(u32, Rc<Vec<Level>>, Rc<C>)>>, // per recursor: (constructor, universes, compiled rule)
+    consts: IntMap<u32, Vec<(Rc<Vec<Level>>, Th)>>, // per constant and universes: the thunk of the value
+    closed: IntMap<usize, (E, Rc<C>)>, // per closed subterm (by address; the term is kept alive): its shared thunk
+    rules: IntMap<u32, Vec<(u32, Rc<Vec<Level>>, Rc<C>)>>, // per recursor: (constructor, universes, compiled rule)
+    no_levels: Rc<Vec<Level>>, // shared empty lists: `Bool.true` and partial applications are built very often
+    no_args: Rc<Vec<Th>>,
     stack: Vec<Frame>,
 }
 
@@ -358,7 +387,7 @@ impl<'a> Machine<'a> {
         Ok(match &env.consts[c as usize].kind {
             Kind::Defn(v, _) => {
                 if self.nat_op(c).is_some() {
-                    return Ok(St::Ret(Val::Pap(c, ls.clone(), Rc::new(Vec::new()))));
+                    return Ok(St::Ret(Val::Pap(c, ls.clone(), self.no_args.clone())));
                 }
                 let body = if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, ls) };
                 St::Eval(self.compile(&body), None)
@@ -367,12 +396,12 @@ impl<'a> Machine<'a> {
                 if c == env.nat_zero {
                     St::Ret(Val::Lit(Nat::zero()))
                 } else if np + nf == 0 {
-                    St::Ret(Val::Ctor(c, ls.clone(), Rc::new(Vec::new())))
+                    St::Ret(Val::Ctor(c, ls.clone(), self.no_args.clone()))
                 } else {
-                    St::Ret(Val::Pap(c, ls.clone(), Rc::new(Vec::new())))
+                    St::Ret(Val::Pap(c, ls.clone(), self.no_args.clone()))
                 }
             }
-            Kind::Rec(_) => St::Ret(Val::Pap(c, ls.clone(), Rc::new(Vec::new()))),
+            Kind::Rec(_) => St::Ret(Val::Pap(c, ls.clone(), self.no_args.clone())),
             _ => return Err(()), // axioms, theorems and types: the regular kernel handles them
         })
     }
@@ -410,10 +439,12 @@ impl<'a> Machine<'a> {
         }
     }
 
-    // The kernel's Nat extensions (`Tc::reduce_nat`); results too large for it make the machine give up.
+    // The kernel's Nat extensions (`Tc::reduce_nat`); results too large for it make the machine give up. Not inlined:
+    // inside `run` its fourteen cases cost the whole machine loop a few percent.
+    #[inline(never)]
     fn nat(&self, op: u32, x: &Nat, y: &Nat) -> R<Val> {
         let env = self.env;
-        let b = |t: bool| Val::Ctor(if t { env.bool_true } else { env.bool_false }, Rc::new(Vec::new()), Rc::new(Vec::new()));
+        let b = |t: bool| Val::Ctor(if t { env.bool_true } else { env.bool_false }, self.no_levels.clone(), self.no_args.clone());
         const MAX: usize = 128 * 1024 * 1024;
         let r = match op {
             0 => x.add(y),
@@ -466,16 +497,17 @@ impl<'a> Machine<'a> {
         // the rule's arguments: parameters, motives, minor premises and the constructor fields
         let mut all: Vec<Th> = Vec::with_capacity(npre + 2);
         all.extend(args[..npre].iter().cloned());
-        let cidx: usize = match major {
+        // the constructor of the major premise, and its index
+        let (ctor, cidx): (u32, usize) = match major {
             Val::Lit(n) => {
                 if ind != env.nat {
                     return Err(());
                 }
                 if n.is_zero() {
-                    0
+                    (env.nat_zero, 0)
                 } else {
                     all.push(thunk(Ts::Done(Val::Lit(n.pred()))));
-                    1
+                    (env.nat_succ, 1)
                 }
             }
             Val::Ctor(cc, _, cargs) => match &env.consts[cc as usize].kind {
@@ -484,7 +516,7 @@ impl<'a> Machine<'a> {
                         return Err(());
                     }
                     all.extend(cargs[*cnp..].iter().cloned());
-                    *idx
+                    (cc, *idx)
                 }
                 _ => return Err(()),
             },
@@ -494,11 +526,7 @@ impl<'a> Machine<'a> {
             Some(r) => r,
             None => return Err(()),
         };
-        match &env.consts[rule.ctor as usize].kind {
-            Kind::Ctor(ci, idx, _, _) if *ci == ind && *idx == cidx => {}
-            _ => return Err(()),
-        }
-        if all.len() != npre + rule.nfields {
+        if rule.ctor != ctor || all.len() != npre + rule.nfields {
             return Err(());
         }
         let mut found: Option<Rc<C>> = None;
@@ -606,7 +634,15 @@ impl<'a> Machine<'a> {
 // regular kernel decides.
 impl<'a> Machine<'a> {
     pub fn new(env: &'a Env0) -> Machine<'a> {
-        Machine { env, consts: HashMap::new(), closed: HashMap::new(), rules: HashMap::new(), stack: Vec::new() }
+        Machine {
+            env,
+            consts: IntMap::default(),
+            closed: IntMap::default(),
+            rules: IntMap::default(),
+            no_levels: Rc::new(Vec::new()),
+            no_args: Rc::new(Vec::new()),
+            stack: Vec::new(),
+        }
     }
 
     // Kept for the whole check of a declaration: compiled constants and evaluated closed thunks are reused. After a

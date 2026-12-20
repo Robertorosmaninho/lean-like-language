@@ -326,6 +326,28 @@ struct Loader {
     env: Env,
     decls: usize,
     trace: bool,
+    blocks: Vec<Block>, // blocks of unsafe or partial definitions still being read
+}
+
+// Unsafe and partial definitions come as blocks (Lean's `mutualDefnDecl`, even for one): each may refer to itself and
+// to the others, so the block is added once all of its members (`all`) have been read.
+struct Block {
+    safety: Safety,
+    all: Vec<String>,
+    defs: Vec<Pending>,
+}
+
+struct Pending {
+    name: String,
+    lps: Vec<String>,
+    ps: Vec<u32>,
+    ty: usize,
+    val: usize,
+    hint: u32,
+}
+
+fn is_unsafe(x: &Json) -> bool {
+    matches!(x.get("isUnsafe"), Some(Json::Bool(true)))
 }
 
 impl Loader {
@@ -632,54 +654,144 @@ impl Loader {
         rename(&e, ps, &mut cache).map_err(|p| format!("`{}`: undefined universe parameter `{}`", name, self.names[p as usize]))
     }
 
-    fn check_unsafe(&self, x: &Json, name: &str) -> Result<(), String> {
-        if let Some(Json::Bool(true)) = x.get("isUnsafe") {
-            return Err(format!("`{}` is unsafe: unsafe declarations are not supported", name));
-        }
-        Ok(())
-    }
-
     fn axiom(&mut self, x: &Json) -> Result<(), String> {
         let name = self.name(x.idx("name")?)?.to_string();
-        self.check_unsafe(x, &name)?;
         let (lps, ps) = self.lparams(x)?;
         let ty = self.term(x.idx("type")?, &ps, &name)?;
-        self.env.add_axiom(name.as_str(), lps, ty, true).map_err(|e| format!("`{}`: {}", name, e))?;
+        let unsafe_ = is_unsafe(x);
+        self.env.mode = if unsafe_ { Safety::Unsafe } else { Safety::Safe };
+        let r = self.env.add_axiom(name.as_str(), lps, ty, true);
+        self.env.mode = Safety::Safe;
+        let id = r.map_err(|e| format!("`{}`: {}", name, e))?;
+        if unsafe_ {
+            self.env.safety.insert(id, Safety::Unsafe);
+        }
         self.decls += 1;
         Ok(())
     }
 
     fn defn(&mut self, x: &Json) -> Result<(), String> {
         let name = self.name(x.idx("name")?)?.to_string();
-        match x.str_("safety")? {
-            "safe" => {}
-            s => return Err(format!("`{}` is {}: only safe definitions are supported", name, s)),
-        }
+        let safety = match x.str_("safety")? {
+            "safe" => Safety::Safe,
+            "unsafe" => Safety::Unsafe,
+            "partial" => Safety::Partial,
+            s => return Err(format!("`{}`: unknown safety `{}`", name, s)),
+        };
         let (lps, ps) = self.lparams(x)?;
+        let hint = self.hint(x, &name)?;
+        if safety != Safety::Safe {
+            let pending = Pending { name, lps, ps, ty: x.idx("type")?, val: x.idx("value")?, hint };
+            return self.unsafe_defn(x, safety, pending);
+        }
         let ty = self.term(x.idx("type")?, &ps, &name)?;
         let val = self.term(x.idx("value")?, &ps, &name)?;
-        let hint = match x.field("hints")? {
+        self.env.add_value(name.as_str(), lps, ty, Kind::Defn(val, hint), true).map_err(|e| format!("`{}`: {}", name, e))?;
+        self.decls += 1;
+        Ok(())
+    }
+
+    // A member of a block of unsafe or partial definitions: the block is added when its last member arrives.
+    fn unsafe_defn(&mut self, x: &Json, safety: Safety, d: Pending) -> Result<(), String> {
+        let mut all = Vec::new();
+        for n in x.nums("all")? {
+            all.push(self.name(n)?.to_string());
+        }
+        if !all.contains(&d.name) {
+            return Err(format!("`{}` is not in its own mutual block", d.name));
+        }
+        let k = match self.blocks.iter().position(|b| b.all.contains(&d.name)) {
+            Some(k) => k,
+            None => {
+                self.blocks.push(Block { safety, all: all.clone(), defs: Vec::new() });
+                self.blocks.len() - 1
+            }
+        };
+        let b = &mut self.blocks[k];
+        if b.all != all {
+            return Err(format!("`{}`: its mutual block differs from the one of `{}`", d.name, b.all[0]));
+        }
+        if b.safety != safety {
+            return Err(format!("`{}`: invalid mutual definition, declarations must have the same safety annotation", d.name));
+        }
+        if b.defs.iter().any(|p| p.name == d.name) {
+            return Err(format!("`{}`: invalid mutual definition, duplicate declaration name", d.name));
+        }
+        b.defs.push(d);
+        if b.defs.len() < b.all.len() {
+            return Ok(());
+        }
+        let b = self.blocks.remove(k);
+        let first = b.all[0].clone();
+        self.env.mode = b.safety;
+        let base = self.env.consts.len();
+        let r = self.unsafe_block(&b);
+        self.env.mode = Safety::Safe;
+        if r.is_err() {
+            self.env.truncate(base);
+        }
+        r.map_err(|e| format!("`{}`: {}", first, e))
+    }
+
+    // As Lean's `add_mutual`: the headers are checked without the block, then all of it is added, then the values are
+    // checked, in the block's safety.
+    fn unsafe_block(&mut self, b: &Block) -> Result<(), String> {
+        let mut tys = Vec::new();
+        for d in &b.defs {
+            if d.lps != b.defs[0].lps {
+                return Err("invalid mutual definition, declarations must have the same universe level parameters".to_string());
+            }
+            let ty = self.term(d.ty, &d.ps, &d.name)?;
+            self.env.check_header(&d.name, &d.lps, &ty)?;
+            tys.push(ty);
+        }
+        let mut ids = Vec::new();
+        for d in &b.defs {
+            ids.push(self.env.reserve(&d.name, d.lps.clone(), mk_sort(Level::Zero))?);
+        }
+        let mut i = 0;
+        while i < b.defs.len() {
+            let d = &b.defs[i];
+            let val = self.term(d.val, &d.ps, &d.name)?;
+            let c = Const { name: d.name.clone(), lparams: d.lps.clone(), ty: tys[i].clone(), kind: Kind::Defn(val, d.hint) };
+            self.env.set(ids[i], c);
+            self.env.safety.insert(ids[i], b.safety);
+            i += 1;
+        }
+        for (d, id) in b.defs.iter().zip(ids.iter()) {
+            let c = &self.env.consts[*id as usize];
+            self.env.check_value(&d.name, d.lps.len(), &c.ty, &c.kind).map_err(|e| format!("`{}`: {}", d.name, e))?;
+        }
+        self.decls += b.defs.len();
+        Ok(())
+    }
+
+    fn hint(&self, x: &Json, name: &str) -> Result<u32, String> {
+        Ok(match x.field("hints")? {
             Json::Str(s) if s.as_str() == "opaque" => HINT_OPAQUE,
             Json::Str(s) if s.as_str() == "abbrev" => HINT_ABBREV,
             h => match h.get("regular") {
                 Some(Json::Num(n)) => hint_regular(if *n > u32::MAX as u64 { u32::MAX } else { *n as u32 }),
                 _ => return Err(format!("`{}`: malformed reducibility hints", name)),
             },
-        };
-        self.env.add_value(name.as_str(), lps, ty, Kind::Defn(val, hint), true).map_err(|e| format!("`{}`: {}", name, e))?;
-        self.decls += 1;
-        Ok(())
+        })
     }
 
     // theorem (1) or opaque (2)
+    // An unsafe opaque is checked as a safe one, as in Lean (`add_opaque`); safe declarations may not use it.
     fn value(&mut self, x: &Json, what: u32) -> Result<(), String> {
         let name = self.name(x.idx("name")?)?.to_string();
-        self.check_unsafe(x, &name)?;
+        if what == 1 && is_unsafe(x) {
+            return Err(format!("`{}`: a theorem cannot be unsafe", name));
+        }
         let (lps, ps) = self.lparams(x)?;
         let ty = self.term(x.idx("type")?, &ps, &name)?;
         let val = self.term(x.idx("value")?, &ps, &name)?;
         let kind = if what == 1 { Kind::Thm(val) } else { Kind::Opaque(val) };
-        self.env.add_value(name.as_str(), lps, ty, kind, true).map_err(|e| format!("`{}`: {}", name, e))?;
+        let id = self.env.add_value(name.as_str(), lps, ty, kind, true).map_err(|e| format!("`{}`: {}", name, e))?;
+        if is_unsafe(x) {
+            self.env.safety.insert(id, Safety::Unsafe);
+        }
         self.decls += 1;
         Ok(())
     }
@@ -709,17 +821,24 @@ impl Loader {
             return Err("empty inductive block".to_string());
         }
         let first = self.name(types[0].idx("name")?)?.to_string();
-        for t in types {
-            let n = self.name(t.idx("name")?)?.to_string();
-            self.check_unsafe(t, &n)?;
+        // an unsafe block: checked in unsafe mode (no positivity), and none of it usable by safe declarations
+        let unsafe_ = is_unsafe(&types[0]);
+        if types.iter().chain(ctors.iter()).chain(recs.iter()).any(|t| is_unsafe(t) != unsafe_) {
+            return Err(format!("`{}`: the block is unsafe only in part", first));
         }
         let (lps, ps) = self.lparams(&types[0])?;
         let nparams = types[0].idx("numParams")?;
         // Reserve the block's names: types, constructors of each type in order, recursors.
         let base = self.env.consts.len();
+        self.env.mode = if unsafe_ { Safety::Unsafe } else { Safety::Safe };
         let r = self.inductive_core(types, ctors, recs, &lps, &ps, nparams, base);
+        self.env.mode = Safety::Safe;
         if r.is_err() {
             self.env.truncate(base);
+        } else if unsafe_ {
+            for id in base..self.env.consts.len() {
+                self.env.safety.insert(id as u32, Safety::Unsafe);
+            }
         }
         r.map_err(|e| format!("`{}`: {}", first, e))
     }
@@ -780,7 +899,6 @@ impl Loader {
                 if l2 != lps {
                     return Err(format!("constructor `{}` has other universes", n));
                 }
-                self.check_unsafe(c, n)?;
                 v.push(self.term(c.idx("type")?, ps, n)?);
             }
             ctys.push(v);
@@ -847,7 +965,6 @@ impl Loader {
         }
         for r in recs {
             let n = self.name(r.idx("name")?)?.to_string();
-            self.check_unsafe(r, &n)?;
             let id = match self.env.find(n.as_str()) {
                 Some(i) => i,
                 None => return Err(format!("recursor `{}` was not generated by the kernel", n)),
@@ -1001,6 +1118,7 @@ pub fn check_file(path: &str) -> Result<usize, String> {
         env: Env::new(),
         decls: 0,
         trace: std::env::var("LLL_TRACE").is_ok(),
+        blocks: Vec::new(),
     };
     let mut lineno = 0;
     let mut line = String::new();
@@ -1018,6 +1136,9 @@ pub fn check_file(path: &str) -> Result<usize, String> {
         }
         let j = parse_json(t).map_err(|e| format!("line {}: {}", lineno, e))?;
         ld.line(&j).map_err(|e| format!("line {}: {}", lineno, e))?;
+    }
+    if let Some(b) = ld.blocks.first() {
+        return Err(format!("`{}`: some definitions of its mutual block are missing", b.all[0]));
     }
     Ok(ld.decls)
 }

@@ -755,7 +755,9 @@ impl Block {
                                 cname
                             ));
                         }
-                        self.check_positivity(env, &d, cname.as_str(), i)?;
+                        if env.mode != Safety::Unsafe {
+                            self.check_positivity(env, &d, cname.as_str(), i)?; // unsafe types need not be positive
+                        }
                         let x = self.fvar_for(env, &d);
                         t = instantiate1(&b, &x);
                     }

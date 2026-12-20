@@ -905,6 +905,17 @@ pub struct Env {
     pub renovated: bool,
     // While lll's own prelude loads: its well-founded `Nat` operations are taken as computed natively (`primitive.rs`)
     pub trusted: bool,
+    // The constants that are not safe, and the safety of the declaration being checked: safe declarations may use
+    // neither unsafe nor partial ones, partial ones may not use unsafe ones (`Tc::infer`, as Lean's `infer_constant`).
+    pub safety: HashMap<u32, Safety>,
+    pub mode: Safety,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+pub enum Safety {
+    Safe,
+    Unsafe,
+    Partial,
 }
 
 pub const NONE: u32 = u32::MAX;
@@ -958,6 +969,8 @@ impl Env {
             uint8: NONE,
             uint8_of_nat: NONE,
             renovated: false,
+            safety: HashMap::new(),
+            mode: Safety::Safe,
             trusted: false,
         }
     }
@@ -992,6 +1005,7 @@ impl Env {
         while self.consts.len() > len {
             if let Some(c) = self.consts.pop() {
                 self.names.remove(c.name.as_str());
+                self.safety.remove(&(self.consts.len() as u32));
             }
         }
     }
@@ -1104,7 +1118,7 @@ impl Env {
     }
 
     // The header every declaration shares: distinct universe names and a type that is a type.
-    fn check_header(&self, name: &str, lparams: &[String], ty: &E) -> Result<(), String> {
+    pub fn check_header(&self, name: &str, lparams: &[String], ty: &E) -> Result<(), String> {
         let mut i = 0;
         while i < lparams.len() {
             let mut j = i + 1;
@@ -1155,36 +1169,42 @@ impl Env {
     pub fn add_value(&mut self, name: &str, lparams: Vec<String>, ty: E, kind: Kind, check: bool) -> Result<u32, String> {
         if check {
             self.check_header(name, &lparams, &ty)?;
-            let val = match &kind {
-                Kind::Defn(v, _) | Kind::Thm(v) | Kind::Opaque(v) => v.clone(),
-                _ => return Err(format!("`{}` has no value", name)),
-            };
-            if val.lbr() != 0 || val.fv() {
-                return Err(format!("`{}`: the value has free variables", name));
-            }
-            let mut tc = Tc::new(self, lparams.len() as u32);
-            if let Kind::Thm(_) = &kind {
-                if !tc.is_prop(&ty)? {
-                    return Err(format!("the type of theorem `{}` is not a proposition", name));
-                }
-            }
-            let vt = match tc.infer(&val, false) {
-                Ok(t) => t,
-                Err(e) => return Err(tc.fatal.take().unwrap_or(e)),
-            };
-            if !tc.is_def_eq(&vt, &ty) {
-                if let Some(m) = tc.fatal.take() {
-                    return Err(m);
-                }
-                return Err(format!(
-                    "the value of `{}` has type\n  {}\nbut is expected to have type\n  {}",
-                    name,
-                    self.show(&vt),
-                    self.show(&ty)
-                ));
-            }
+            self.check_value(name, lparams.len(), &ty, &kind)?;
         }
         self.push(Const { name: name.to_string(), lparams, ty, kind })
+    }
+
+    // The value of a definition, theorem or opaque has its type.
+    pub fn check_value(&self, name: &str, nlparams: usize, ty: &E, kind: &Kind) -> Result<(), String> {
+        let val = match kind {
+            Kind::Defn(v, _) | Kind::Thm(v) | Kind::Opaque(v) => v.clone(),
+            _ => return Err(format!("`{}` has no value", name)),
+        };
+        if val.lbr() != 0 || val.fv() {
+            return Err(format!("`{}`: the value has free variables", name));
+        }
+        let mut tc = Tc::new(self, nlparams as u32);
+        if let Kind::Thm(_) = kind {
+            if !tc.is_prop(ty)? {
+                return Err(format!("the type of theorem `{}` is not a proposition", name));
+            }
+        }
+        let vt = match tc.infer(&val, false) {
+            Ok(t) => t,
+            Err(e) => return Err(tc.fatal.take().unwrap_or(e)),
+        };
+        if !tc.is_def_eq(&vt, ty) {
+            if let Some(m) = tc.fatal.take() {
+                return Err(m);
+            }
+            return Err(format!(
+                "the value of `{}` has type\n  {}\nbut is expected to have type\n  {}",
+                name,
+                self.show(&vt),
+                self.show(ty)
+            ));
+        }
+        Ok(())
     }
 
     // The quotient package (Quot, Quot.mk, Quot.lift, Quot.ind), with the types the Lean kernel builds itself. It
@@ -2232,6 +2252,23 @@ impl<'a> Tc<'a> {
 
     // ----------------------------------------------------------------------------------- inference
 
+    // Lean's `infer_constant`: safe declarations may use neither unsafe nor partial constants, partial ones no unsafe ones.
+    fn may_use(&self, c: u32) -> Result<(), String> {
+        if self.env.safety.is_empty() {
+            return Ok(());
+        }
+        match self.env.safety.get(&c) {
+            Some(Safety::Unsafe) if self.env.mode != Safety::Unsafe => {
+                Err(format!("invalid declaration, it uses unsafe declaration `{}`", self.env.consts[c as usize].name))
+            }
+            Some(Safety::Partial) if self.env.mode == Safety::Safe => Err(format!(
+                "invalid declaration, safe declaration must not contain partial declaration `{}`",
+                self.env.consts[c as usize].name
+            )),
+            _ => Ok(()),
+        }
+    }
+
     pub fn ensure_sort_of(&mut self, t: &E) -> Result<Level, String> {
         if let K::Sort(l) = &t.k {
             return Ok((**l).clone());
@@ -2289,24 +2326,28 @@ impl<'a> Tc<'a> {
                     ));
                 }
                 if !only {
+                    self.may_use(*c)?;
                     for l in ls.iter() {
                         self.check_level(l)?;
                     }
                 }
                 inst_lparams(&info.ty, ls)
             }
-            K::Lit(_) => mk_const0(self.env.nat),
-            K::Str(_) => {
-                if self.env.string == NONE {
-                    return Err("string literal without `String`".to_string());
+            K::Lit(_) | K::Str(_) | K::Bytes(_) => {
+                // the type of a literal is a constant: used like one (an unsafe `def String : Prop := False` must not
+                // make `"x"` a proof of `False`)
+                let (c, what) = match &e.k {
+                    K::Lit(_) => (self.env.nat, "numeral without `Nat`"),
+                    K::Str(_) => (self.env.string, "string literal without `String`"),
+                    _ => (self.env.byte_array, "byte array literal without `ByteArray`"),
+                };
+                if c == NONE {
+                    return Err(what.to_string());
                 }
-                mk_const0(self.env.string)
-            }
-            K::Bytes(_) => {
-                if self.env.byte_array == NONE {
-                    return Err("byte array literal without `ByteArray`".to_string());
+                if !only {
+                    self.may_use(c)?;
                 }
-                mk_const0(self.env.byte_array)
+                mk_const0(c)
             }
             K::App(_, _) => self.infer_app(e, only)?,
             K::Proj(st, i, x) => self.infer_proj(*st, *i, x, only)?,

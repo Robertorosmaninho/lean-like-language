@@ -24,7 +24,13 @@ use std::rc::Rc;
 
 // Fingerprints of the well-founded operations of Lean releases, as their own kernels compute them natively: taken from
 // exports of each release's `Init` (`LLL_PRIMITIVES=1 lll export FILE` prints them).
-const KNOWN: [(&str, &str, &str); 14] = [
+const KNOWN: [(&str, &str, &str); 20] = [
+    ("Nat.div", "7ff25baf47b2ba3b35b71c794fd316a53089faa2f8e8134dd2d458162bbac7ae", "4.33.1"),
+    ("Nat.mod", "64e1485e4df18f9c7f507f738a1262543c0644192bbca44b9348beeab616767a", "4.33.1"),
+    ("Nat.gcd", "1cda39a981816e3f764f4ba6b4909db3a7ec305cd1dd904ec0d6dd7612a10c6a", "4.33.1"),
+    ("Nat.land", "f538747874a38fb1f8498a2519af740f852cd2d413ebf080422883814c5863a3", "4.33.1"),
+    ("Nat.lor", "ac99ad19d0d1044cf9eee65b528d589b5de874850a48accc40f1fac7be8f3d01", "4.33.1"),
+    ("Nat.xor", "31b4825bb468bf6487b1338ca0eafb4e6d455276c8d9527c0368f75ba4a30f12", "4.33.1"),
     ("Nat.div", "9bbbd5a07f0e626ed3c6e43cbce81ae6d946e1135a00db02426b8138722f4cb4", "4.37.1"),
     ("Nat.mod", "c8d1117c602b788aeba6831460883542098f9f1cdb763f31f215ea306b90ecb6", "4.37.1"),
     ("Nat.gcd", "99dc710ba1369943dbf707c7e77286b72da6d903dc10ac5450834a3caa2b680d", "4.37.1"),

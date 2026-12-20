@@ -28,6 +28,7 @@ mod lex;
 mod machine;
 mod nat;
 mod prelude;
+mod primitive;
 mod syntax;
 
 use lex::lex;
@@ -35,7 +36,20 @@ use syntax::Parser;
 
 fn load_prelude() -> Result<kernel::Env, String> {
     let mut env = kernel::Env::new();
-    kparse::load(&mut env, prelude::PRELUDE)?;
+    env.trusted = true;
+    let r = kparse::load(&mut env, prelude::PRELUDE);
+    env.trusted = false;
+    r?;
+    // every operation the prelude defines must be computed natively, so must have passed `primitive.rs`
+    for op in kernel::NAT_OPS {
+        let ok = match env.find(op) {
+            Some(c) => env.nat_ops.iter().any(|(x, _)| *x == c),
+            None => true,
+        };
+        if !ok {
+            return Err(format!("prelude: `{}` is not the standard operation", op));
+        }
+    }
     Ok(env)
 }
 

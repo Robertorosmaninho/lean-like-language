@@ -39,6 +39,9 @@ ok: 1 definitions checked, 1 theorems proved
 - 🛡️ **A kernel you can trust, built by a compiler that proves it.** Rattle proves lll itself memory-safe and free of
   undefined behavior. The kernel follows Lean's type theory, and every speed-up comes with a written soundness
   argument and a test that would catch it breaking.
+- 📚 **Checks Lean's own libraries.** `lll export` reads the kernel export format of Lean's `leanexport` and
+  re-checks every declaration, inductive types and recursors included: all of Lean's `Init` (62,454 declarations)
+  passes, 2.4× faster than Lean's own `leanchecker`.
 - 🎯 **Honest comparisons.** lll elaborates your file into the same kernel terms Lean 4.37 produces (`casesOn`,
   `brecOn`, `Decidable` instances…) and checks them the same way. No shortcuts: if the proof is false, the kernel
   rejects it.
@@ -52,10 +55,25 @@ Intel i9-13900K, Ubuntu 24.04, Lean 4.37.1, all runs pinned to the P-cores. lll 
 **A real proof workload:** a table of van der Waerden numbers, proved by exhaustive search in **4,366 lemmas** of
 the form `… := by decide +kernel` (`W(3,3) = 27`, `w(2;3,7) = 46`, `w(2;4,5) = 55`, and five more).
 
-| | Lean 4.37.1 | lll |
-|---|---|---|
-| Check the whole file | *running now* (≈ 2.9 h, estimated from a 1-in-50 sample) | **24.8 min** |
-| Peak memory | *running now* (10.6 GB on the sample) | **113 MB** |
+| | Lean 4.37.1 | lll | |
+|---|---|---|---|
+| Check the whole file | 3 h 25 min, **and 10 lemmas fail** ¹ | **24.8 min**, all 4,366 proved | **> 8.3× faster** |
+| Peak memory | 25.6 GB | **113 MB** | 227× less |
+| Compile the definitions to C (`lean -c` / `lll c`) | 409 ms | **2.5 ms** | |
+| Run the native search (`main`) | 5.44 s, 9.2 MB | **4.71 s**, 1.4 MB | 1.16× faster, same output |
+
+¹ `(kernel) deterministic timeout`: Lean's kernel gives up on 10 of the lemmas at its default `maxHeartbeats`, so
+Lean's time is a lower bound for checking the whole file.
+
+**Lean's own standard library:** all of `Init` (62,454 declarations, a 369 MB export from Lean's `leanexport`),
+re-checked from scratch by each kernel, single-threaded:
+
+| | Lean's `leanchecker --fresh` | [nanoda](https://github.com/ammkrn/nanoda_lib) 0.4.31 (Rust) | `lll export` |
+|---|---|---|---|
+| Check all of `Init` | 24.3 s | 20.1 s | **10.0 s** (2.4× faster than Lean) |
+| Peak memory | 629 MB | **456 MB** | 762 MB (the others win: being worked on) |
+
+lll's time includes reading the export (`leanchecker` maps Lean's binary `.olean` files instead).
 
 **A small program with five theorems** (`tests/Example.lean`), measured before lll's call-by-need fast path
 (lll is faster than this today):
@@ -87,6 +105,14 @@ lll run FILE.lean                  # like `lean --run`: check everything, then i
 lll c FILE.lean OUT.c              # like `lean -c`: check everything, then emit C
 scripts/lllc OUT.c -o prog         # like `leanc`: compile the C with lll's runtime (needs GMP)
 lll core FILE.core                 # check declarations written directly in the kernel language
+lll export FILE.ndjson             # re-check a Lean environment exported by `leanexport` (Lean's NDJSON format)
+```
+
+To check a Lean library with lll, export it with the `leanexport` that ships with the Lean toolchain:
+
+```sh
+LEAN_PATH=$(lean --print-libdir) leanexport Init > init.ndjson   # all of Init, and everything it depends on
+lll export init.ndjson
 ```
 
 ## How it works
@@ -97,20 +123,24 @@ The pipeline mirrors Lean 4.37's:
 2. **Elaborator** (`elab.rs`). Produces the terms Lean produces: `match` becomes `casesOn` trees, structural
    recursion becomes `brecOn` with `below`, operators go through `HAdd`/`OfNat`/`BEq`, `if` through `ite`/`dite`, and
    `by decide` becomes `of_decide_eq_true` over a `Decidable` instance.
-3. **Kernel** (`kernel.rs`). Dependent type theory with universes, inductive types and recursors, projections, lazy
-   delta reduction, eta and proof irrelevance, and GMP-accelerated `Nat` literals as in Lean. The prelude
-   (`prelude.rs`) is written in the kernel language and checked on every run.
-4. **Call-by-need fast path** (`machine.rs`). Proofs by `decide` end in equalities between closed terms. Lean
+3. **Kernel** (`kernel.rs`, `inductive.rs`). A port of Lean 4.37's kernel: universes, mutual and nested inductive
+   types with their recursors (generated and checked as Lean does), the quotient, projections, lazy delta reduction
+   with Lean's reducibility hints, eta for functions and structures, proof irrelevance, K-like reduction, string
+   literals, and GMP-accelerated `Nat` literals with the same operations as Lean. Universe constraints are decided
+   exactly. The prelude (`prelude.rs`) is written in the kernel language and checked on every run.
+4. **Lean export reader** (`export.rs`). Reads `leanexport`'s NDJSON and replays every declaration through the
+   kernel in order. For an inductive block, lll generates the recursors itself and checks they match Lean's.
+5. **Call-by-need fast path** (`machine.rs`). Proofs by `decide` end in equalities between closed terms. Lean
    reduces them by substitution; lll evaluates them with a lazy Krivine machine, in the spirit of Coq's lazy
    reduction and of normalization by evaluation in [smalltt](https://github.com/AndrasKovacs/smalltt):
    - each definition is compiled once;
    - every argument is evaluated at most once;
    - the continuation lives on the heap, so a million-level recursion checks fine where a recursive kernel
      overflows its stack.
-5. **C backend** (`codegen.rs`, `runtime/lll.h`). A-normal-form IR, closed-term extraction, borrow inference,
+6. **C backend** (`codegen.rs`, `runtime/lll.h`). A-normal-form IR, closed-term extraction, borrow inference,
    reference counting with reset/reuse, and tail calls as loops. `lllc` uses the same clang, sysroot and flags as
    `leanc` when a Lean toolchain is installed, so both compilers are measured with the same C compiler.
-6. **Interpreter** (`interp.rs`), for `lll run`.
+7. **Interpreter** (`interp.rs`), for `lll run`.
 
 ## Soundness
 
@@ -136,11 +166,13 @@ lll is a **subset** of Lean 4, growing toward real-world files.
 - ✅ `Nat` (arbitrary precision), `Bool`, `List α`, `IO Unit`.
 - ✅ `theorem … := by decide +kernel | by decide | by rfl | rfl`.
 - ✅ Structural recursion on `Nat` and `List`, checked for termination.
-- 🚧 Well-founded recursion, `mutual` blocks.
-- 🚧 User-defined `structure`, `inductive` and `class` declarations in `.lean` files (the kernel already checks
-  inductive types and structures written in `.core` files).
+- ✅ Checking Lean's own output: every declaration of Lean's `Init`, exported with `leanexport`, including mutual and
+  nested inductive types, the quotient, well-founded recursion, `omega` and `simp` proofs.
+- 🚧 Well-founded recursion and `mutual` blocks in `.lean` files (the kernel checks them; the elaborator does not
+  produce them yet).
+- 🚧 User-defined `structure`, `inductive` and `class` declarations in `.lean` files.
 - 🚧 Tactics beyond `decide` and `rfl`.
-- 🔭 Reading `.olean` files and checking real libraries.
+- 🔭 Checking Mathlib through `lll export`; `unsafe` and `partial` declarations are not supported.
 
 Known differences from Lean: structural recursion only; `Nat.le` is a definition (`Nat.ble n m = true`) rather
 than an inductive; `IO`, `String` and `toString` are kernel axioms; numeric patterns go up to 64; Lean's auxiliary
@@ -167,6 +199,9 @@ The suite checks:
 - the prelude;
 - the core tests: `tests/core/ok` must pass and `tests/core/neg` must be rejected;
 - the `.lean` programs and their negative counterparts;
+- a Lean export (`tests/export`): mutual and nested inductive types, structure eta, the quotient, string literals,
+  `Nat` operations and K-like reduction must check, and tampered copies (a wrong value, a wrong recursor) must be
+  rejected;
 - that every native binary prints exactly what `lll run` prints, using a debug runtime that fails on leaked memory.
 
 ## Contributing

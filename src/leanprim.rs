@@ -598,6 +598,7 @@ pub fn lookup(name: &str) -> Option<Prim> {
             Ok(v)
         }),
         "Task.pure" => own(|rt, a, _| Ok(rt.h.alloc(Obj::Task(a[1])))),
+        // shortcut: tasks run to the end when spawned, on one thread; upgrade when a program needs parallel speed.
         "Task.spawn" => own(|rt, a, _| {
             rt.h.dec(a[2]);
             let v = rt.apply(a[1], &[UNIT])?;
@@ -814,7 +815,7 @@ pub fn lookup(name: &str) -> Option<Prim> {
             std::process::exit(a[1] as u8 as i32)
         }),
         "IO.getRandomBytes" => p(|rt, a, _| {
-            // not cryptographic: the clock, mixed
+            // shortcut: not cryptographic (the clock, mixed); read /dev/urandom when a program needs real randomness.
             let mut x = rt.started.elapsed().as_nanos() as u64 ^ 0x9E37_79B9_7F4A_7C15;
             let v: Vec<u8> = (0..a[0].min(1 << 24))
                 .map(|_| {
@@ -845,6 +846,7 @@ pub fn lookup(name: &str) -> Option<Prim> {
         "dbgSleep" => own(|rt, a, _| rt.apply(a[2], &[UNIT])),
         "dbgStackTrace" => own(|rt, a, _| rt.apply(a[1], &[UNIT])),
         "sorryAx" => p(|_, _, _| Err("executed `sorry`".to_string())),
+        "Lean.Name.beq" => p(|rt, a, _| Ok(b(name_eq(rt, a[0], a[1])))),
         "mixHash" => p(|_, a, _| Ok(mix_hash(a[0], a[1]))),
         "mixHash32" => p(|_, a, _| {
             let (mut h, mut k) = (a[0] as u32, a[1] as u32);
@@ -1195,7 +1197,23 @@ pub fn hash_str(s: &[u8], seed: u64) -> u64 {
     h
 }
 
-fn mix_hash(mut h: u64, mut k: u64) -> u64 {
+// lean_name_eq: the hash Lean keeps in each name decides most comparisons.
+fn name_eq(rt: &Rt, mut x: u64, mut y: u64) -> bool {
+    while x != y {
+        let (Obj::Ctor(t, 2, v), Obj::Ctor(u, 2, w)) = (rt.h.get(x), rt.h.get(y)) else { return false };
+        if t != u || v.get(2) != w.get(2) {
+            return false;
+        }
+        let same = if *t == 1 { rt.str(v[1]) == rt.str(w[1]) } else { nat_cmp(rt, v[1], w[1]) == 0 };
+        if !same {
+            return false;
+        }
+        (x, y) = (v[0], w[0]);
+    }
+    true
+}
+
+pub fn mix_hash(mut h: u64, mut k: u64) -> u64 {
     let m: u64 = 0xc6a4a7935bd1e995;
     k = k.wrapping_mul(m);
     k ^= k >> 47;

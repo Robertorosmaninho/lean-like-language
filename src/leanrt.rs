@@ -954,7 +954,7 @@ pub fn list_primitives(module: &str) -> R<()> {
 // `lll run`: loads `module`, runs its `main` with `args`, and returns the exit code.
 pub fn run_main(module: &str, args: Vec<String>) -> R<i32> {
     let prog = Program::load(module)?;
-    if !prog.decls.contains_key("main") {
+    if !prog.has("main") {
         return Err(format!("`{}` has no compiled `main`", module));
     }
     let mut rt = Rt::new(prog, args);

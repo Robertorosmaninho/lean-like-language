@@ -15,6 +15,7 @@
 
 use super::{read_part, u64_at, Mem};
 use crate::export::name_component;
+use crate::leanprim::{hash_str, mix_hash};
 use crate::nat::Nat;
 use std::collections::HashMap;
 
@@ -127,8 +128,8 @@ const MAX_VARS: u64 = 1 << 20;
 // The modules of a program, and where each IR declaration is.
 pub struct Program {
     mods: Vec<Mem>,
-    pub decls: HashMap<String, (usize, u64)>, // name -> module, `Decl` object
-    pub inits: HashMap<String, String>,       // declaration -> its `initialize` action
+    decls: HashMap<u64, Vec<(usize, u64)>>, // Lean's hash of the name -> module, `Decl` object
+    pub inits: HashMap<String, String>,     // declaration -> its `initialize` action
     pub main_module: String,
 }
 
@@ -156,6 +157,54 @@ fn name(m: &Mem, mut p: u64, cache: &mut HashMap<u64, String>) -> Result<String,
     let s = parts.join(".");
     cache.insert(top, s.clone());
     Ok(s)
+}
+
+// Lean's `Name.hash` of a name as `name` prints it (components escaped with «», numbers bare).
+fn name_hash(s: &str) -> u64 {
+    let mut h = 1723;
+    let mut rest = s;
+    while !rest.is_empty() {
+        let c: String;
+        if let Some(r) = rest.strip_prefix('\u{ab}') {
+            let mut out = String::new();
+            let mut it = r.char_indices().peekable();
+            let mut end = r.len();
+            while let Some((i, ch)) = it.next() {
+                if ch == '\u{bb}' {
+                    if it.peek().is_some_and(|&(_, d)| d == '\u{bb}') {
+                        it.next();
+                    } else {
+                        end = i + ch.len_utf8();
+                        break;
+                    }
+                }
+                out.push(ch);
+            }
+            c = out;
+            rest = &r[end..];
+        } else {
+            let end = rest.find('.').unwrap_or(rest.len());
+            let part = &rest[..end];
+            rest = &rest[end..];
+            if part.as_bytes().first().is_some_and(|b| b.is_ascii_digit()) {
+                h = mix_hash(h, part.parse::<u64>().unwrap_or(17));
+                rest = rest.strip_prefix('.').unwrap_or(rest);
+                continue;
+            }
+            c = part.to_string();
+        }
+        h = mix_hash(h, hash_str(c.as_bytes(), 11));
+        rest = rest.strip_prefix('.').unwrap_or(rest);
+    }
+    h
+}
+
+// The hash Lean keeps in a name object (`Name.anonymous` is 1723).
+fn stored_hash(m: &Mem, p: u64) -> Result<u64, String> {
+    if p == 1 {
+        return Ok(1723);
+    }
+    m.ctor(p, 2, 8)?.1.o.word(24)
 }
 
 fn components(name: &str) -> Vec<String> {
@@ -212,11 +261,20 @@ impl Program {
         let mut stack = vec![(top, false)];
         let mut busy = std::collections::HashSet::new();
         let mut pending = HashMap::new(); // read, waiting for their imports
+                                          // file -> canonical path, module -> file: each module is imported many times
+        let (mut keys, mut files) = (HashMap::new(), HashMap::new());
         while let Some((file, expanded)) = stack.pop() {
-            let key = std::fs::canonicalize(&file)
-                .map_err(|_| format!("could not read {}", file))?
-                .to_string_lossy()
-                .into_owned();
+            let key = match keys.get(&file) {
+                Some(k) => String::clone(k),
+                None => {
+                    let k = std::fs::canonicalize(&file)
+                        .map_err(|_| format!("could not read {}", file))?
+                        .to_string_lossy()
+                        .into_owned();
+                    keys.insert(file.clone(), k.clone());
+                    k
+                }
+            };
             if done.contains(&key) {
                 continue;
             }
@@ -245,7 +303,11 @@ impl Program {
             for i in imports.iter().rev() {
                 let (_, c) = mem.ctor(*i, 1, 0).map_err(at)?;
                 let n = name(&mem, c.field(0).map_err(at)?, &mut HashMap::new()).map_err(at)?;
-                stack.push((find(&path, &n, "olean")?, false));
+                if !files.contains_key(&n) {
+                    let f = find(&path, &n, "olean")?;
+                    files.insert(n.clone(), f);
+                }
+                stack.push((files[&n].clone(), false));
             }
             pending.insert(key, mem);
         }
@@ -259,8 +321,13 @@ impl Program {
         }
         let ix = self.mods.len();
         let mut cache = HashMap::new();
+        let (decl_map, init_attr) = (name_hash("Lean.IR.declMapExt"), name_hash("Lean.regularInitAttr"));
         for e in m.array(md.field(4)?)? {
             let (_, pair) = m.ctor(e, 2, 0)?;
+            let h = stored_hash(&m, pair.field(0)?)?;
+            if h != decl_map && h != init_attr {
+                continue;
+            }
             let ext = name(&m, pair.field(0)?, &mut cache)?;
             if ext == "Lean.IR.declMapExt" {
                 for d in m.array(pair.field(1)?)? {
@@ -268,8 +335,7 @@ impl Program {
                     if c.n < 4 {
                         return bad("declaration");
                     }
-                    let n = name(&m, c.field(0)?, &mut cache)?;
-                    self.decls.entry(n).or_insert((ix, d));
+                    self.decls.entry(stored_hash(&m, c.field(0)?)?).or_default().push((ix, d));
                 }
             } else if ext == "Lean.regularInitAttr" {
                 for d in m.array(pair.field(1)?)? {
@@ -286,19 +352,37 @@ impl Program {
 
     // The names of the primitives the program declares (IR declarations without a body), sorted.
     pub fn externs(&self) -> Vec<String> {
-        let mut v: Vec<String> = self
-            .decls
-            .iter()
-            .filter(|(_, (ix, p))| self.mods[*ix].any_ctor(*p).is_ok_and(|(t, _)| t == 1))
-            .map(|(n, _)| n.clone())
-            .collect();
+        let mut v: Vec<String> = Vec::new();
+        for &(ix, p) in self.decls.values().flatten() {
+            let m = &self.mods[ix];
+            if let Ok((1, c)) = m.any_ctor(p) {
+                if let Ok(n) = c.field(0).and_then(|q| name(m, q, &mut HashMap::new())) {
+                    v.push(n);
+                }
+            }
+        }
         v.sort();
+        v.dedup();
         v
+    }
+
+    // The module and `Decl` object of `n`: the first module, in import order, that has it.
+    fn find_decl(&self, n: &str) -> Option<(usize, u64)> {
+        let found = self.decls.get(&name_hash(n))?;
+        let same = |&&(ix, p): &&(usize, u64)| {
+            let m = &self.mods[ix];
+            m.any_ctor(p).and_then(|(_, c)| name(m, c.field(0)?, &mut HashMap::new())).is_ok_and(|s| s == n)
+        };
+        found.iter().find(same).copied()
+    }
+
+    pub fn has(&self, n: &str) -> bool {
+        self.find_decl(n).is_some()
     }
 
     // The declaration `n`, if the program has IR for it; `fun_id` numbers the functions it calls.
     pub fn decl(&self, n: &str, fun_id: &mut dyn FnMut(&str) -> u32) -> Result<Option<Decl>, String> {
-        let &(ix, p) = match self.decls.get(n) {
+        let (ix, p) = match self.find_decl(n) {
             Some(x) => x,
             None => return Ok(None),
         };

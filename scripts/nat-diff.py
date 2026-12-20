@@ -15,6 +15,10 @@ import subprocess
 import sys
 import tempfile
 
+# Python 3.11+ refuses to write integers of more than 4,300 digits unless told to; these go to 40,000 bits.
+if hasattr(sys, 'set_int_max_str_digits'):
+    sys.set_int_max_str_digits(0)
+
 lll = sys.argv[1]
 n = int(sys.argv[2]) if len(sys.argv) > 2 else 3000
 seed = int(sys.argv[3]) if len(sys.argv) > 3 else int.from_bytes(os.urandom(4), 'little')

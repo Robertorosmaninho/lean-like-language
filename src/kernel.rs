@@ -893,6 +893,8 @@ pub struct Env {
     // fields, eta for partial recursor applications, recursors of small eliminators that do not compute, strings
     // taken apart into bytes. Off: Lean 4.37, which lll's own frontend follows too.
     pub renovated: bool,
+    // While lll's own prelude loads: its well-founded `Nat` operations are taken as computed natively (`primitive.rs`)
+    pub trusted: bool,
 }
 
 pub const NONE: u32 = u32::MAX;
@@ -941,6 +943,7 @@ impl Env {
             uint8: NONE,
             uint8_of_nat: NONE,
             renovated: false,
+            trusted: false,
         }
     }
 
@@ -991,13 +994,17 @@ impl Env {
     }
 
     fn register_special(&mut self, name: &str, id: u32) {
-        let mut op = 0;
-        while op < NAT_OPS.len() {
-            if name == NAT_OPS[op] {
-                self.nat_ops.push((id, op as u32));
-                return;
+        if NAT_OPS.contains(&name) {
+            // computed natively only if it is the operation (`primitive.rs`)
+            let c = &self.consts[id as usize];
+            let op = match &c.kind {
+                Kind::Defn(v, _) => self.certify_nat_op(name, c.lparams.len(), &c.ty, v),
+                _ => None,
+            };
+            if let Some(op) = op {
+                self.nat_ops.push((id, op));
             }
-            op += 1;
+            return;
         }
         match name {
             "Nat" => self.nat = id,
@@ -1107,8 +1114,14 @@ impl Env {
                     return Err(format!("the type of theorem `{}` is not a proposition", name));
                 }
             }
-            let vt = tc.infer(&val, false)?;
+            let vt = match tc.infer(&val, false) {
+                Ok(t) => t,
+                Err(e) => return Err(tc.fatal.take().unwrap_or(e)),
+            };
             if !tc.is_def_eq(&vt, &ty) {
+                if let Some(m) = tc.fatal.take() {
+                    return Err(m);
+                }
                 return Err(format!(
                     "the value of `{}` has type\n  {}\nbut is expected to have type\n  {}",
                     name,
@@ -1499,6 +1512,8 @@ pub struct Tc<'a> {
     lp_cache: HashMap<(u32, u32), Vec<(Rc<Vec<Level>>, E)>>,
     eager: bool,
     machine: Option<crate::machine::Machine<'a>>, // closed terms keep their values for the whole check
+    // The kernel refused a computation (a `Nat` too large): as in Lean, the declaration is rejected with this message
+    pub fatal: Option<String>,
 }
 
 // Structural cache key (like the Lean kernel's `expr_map`): equal terms share the result even when they
@@ -1587,6 +1602,7 @@ impl<'a> Tc<'a> {
             lp_cache: HashMap::new(),
             eager: false,
             machine: None,
+            fatal: None,
         }
     }
 
@@ -2153,7 +2169,11 @@ impl<'a> Tc<'a> {
             match self.reduce_nat(&f, &args) {
                 Ok(Some(v)) => break v,
                 Ok(None) => {}
-                Err(_) => break t1, // too large: stays as it is (the kernel's error is a failure to reduce)
+                Err(m) => {
+                    // too large: Lean rejects the declaration
+                    self.fatal = Some(m);
+                    break t1;
+                }
             }
             match self.unfold_spine(&f, &args) {
                 Some(t2) => t = t2,
@@ -2426,6 +2446,9 @@ impl<'a> Tc<'a> {
     pub fn is_def_eq(&mut self, a: &E, b: &E) -> bool {
         if expr_eq(a, b) {
             return true;
+        }
+        if self.fatal.is_some() {
+            return false;
         }
         let k = pair_key(a, b);
         if self.eq_cache.contains_key(&k) {
@@ -2949,12 +2972,25 @@ impl<'a> Tc<'a> {
                 return Some(r);
             }
             if (!a.fv() && !b.fv()) || self.eager {
-                if let Ok(Some(x)) = self.reduce_nat_e(a) {
-                    return Some(self.def_eq_core(&x, b));
+                match self.reduce_nat_e(a) {
+                    Ok(Some(x)) => return Some(self.def_eq_core(&x, b)),
+                    Ok(None) => {}
+                    Err(m) => {
+                        self.fatal = Some(m);
+                        return Some(false);
+                    }
                 }
-                if let Ok(Some(y)) = self.reduce_nat_e(b) {
-                    return Some(self.def_eq_core(a, &y));
+                match self.reduce_nat_e(b) {
+                    Ok(Some(y)) => return Some(self.def_eq_core(a, &y)),
+                    Ok(None) => {}
+                    Err(m) => {
+                        self.fatal = Some(m);
+                        return Some(false);
+                    }
                 }
+            }
+            if self.fatal.is_some() {
+                return Some(false);
             }
             if let Some(v) = self.lazy_delta_step(a, b) {
                 return v;

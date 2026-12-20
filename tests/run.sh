@@ -33,9 +33,20 @@ check error "neg/big_false.lean (c)" "$lll" c neg/big_false.lean "$tmp/n.c"
 # tampered copy must be rejected.
 gzip -dc export/feat.ndjson.gz >"$tmp/feat.ndjson"
 check ok "export/feat" "$lll" export "$tmp/feat.ndjson"
+check ok "export/feat (-j 3)" "$lll" export "$tmp/feat.ndjson" -j 3
+same() { # description file: `-j 2` and `-j 5` give the verdict and message of one thread
+  local j
+  "$lll" export "$2" >"$tmp/out1" 2>&1
+  for j in 2 5; do
+    "$lll" export "$2" -j $j >"$tmp/outj" 2>&1
+    cmp -s "$tmp/out1" "$tmp/outj" || { echo "FAILED (-j $j differs): $1"; fail=1; }
+  done
+}
+same "export/feat" "$tmp/feat.ndjson"
 tamper() { # sed-expression description
   sed "$1" "$tmp/feat.ndjson" >"$tmp/bad.ndjson"
   check error "export/feat ($2)" "$lll" export "$tmp/bad.ndjson"
+  same "export/feat ($2)" "$tmp/bad.ndjson"
 }
 tamper 's/"natVal":"55"/"natVal":"56"/' "fib 10 = 56"
 tamper 's/"natVal":"125"/"natVal":"126"/' "1000 >>> 3 = 126"
@@ -52,6 +63,7 @@ for f in arena/good/*.ndjson.gz arena/bad/*.ndjson.gz; do
   gzip -dc "$f" >"$tmp/arena.ndjson"
   case $f in arena/good/*) want=ok ;; *) want=error ;; esac
   check $want "$f" "$lll" export "$tmp/arena.ndjson"
+  same "$f" "$tmp/arena.ndjson"
 done
 [ $fail = 0 ] && echo "all tests passed"
 exit $fail

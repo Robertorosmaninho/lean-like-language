@@ -101,7 +101,9 @@ impl Env {
         }
         let ok = nlparams == 0 && self.nat_std() && self.certify(op, ty, val, name);
         if !ok && !self.trusted {
-            eprintln!("note: `{}` is not the standard definition: the kernel unfolds it instead of computing it", name);
+            if !self.quiet {
+                eprintln!("note: `{}` is not the standard definition: the kernel unfolds it instead of computing it", name);
+            }
             return None;
         }
         Some(op)

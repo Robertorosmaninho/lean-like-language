@@ -106,8 +106,11 @@ lll run FILE.lean                  # like `lean --run`: check everything, then i
 lll c FILE.lean OUT.c              # like `lean -c`: check everything, then emit C
 scripts/lllc OUT.c -o prog         # like `leanc`: compile the C with lll's runtime (needs GMP)
 lll core FILE.core                 # check declarations written directly in the kernel language
-lll export FILE.ndjson             # re-check a Lean environment exported by `leanexport` (Lean's NDJSON format)
+lll export FILE.ndjson [-j N]      # re-check a Lean environment exported by `leanexport` (Lean's NDJSON format)
 ```
+
+`-j N` checks the proofs of theorems on N threads. Each thread reads the export and builds the environment itself, so
+memory grows N-fold: on the corpora below, `-j 8` is 2.3–2.6× faster than one thread and takes 8× the memory.
 
 To check a Lean library with lll, export it with the `leanexport` that ships with the Lean toolchain:
 
@@ -181,7 +184,8 @@ lll is a **subset** of Lean 4, growing toward real-world files.
   produce them yet).
 - 🚧 User-defined `structure`, `inductive` and `class` declarations in `.lean` files.
 - 🚧 Tactics beyond `decide` and `rfl`.
-- 🔭 Checking Mathlib through `lll export`; `unsafe` and `partial` declarations are not supported.
+- ✅ `unsafe` and `partial` declarations in exports, checked with the rules of Lean's kernel.
+- 🔭 Checking Mathlib through `lll export`.
 
 Known differences from Lean: structural recursion only; `Nat.le` is a definition (`Nat.ble n m = true`) rather
 than an inductive; `IO`, `String` and `toString` are kernel axioms; numeric patterns go up to 64; Lean's auxiliary

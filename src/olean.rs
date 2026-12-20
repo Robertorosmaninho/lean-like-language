@@ -43,7 +43,7 @@ struct Part {
     slot0: usize, // the slot (`Table`) of its first word
 }
 
-// The `.olean` versions lll reads: 2 (Lean 4.33), 4 (4.34 to 4.37: the data is framed by its size and a trailer)
+// The `.olean` versions lll reads: 2 (Lean 4.33 to 4.36), 4 (4.37: the data is framed by its size and a trailer)
 // and 5 (4.38: and big numbers are byte arrays). In versions 2 and 4, bit 0 of the flags says big numbers are GMP's.
 fn read_part(path: &str) -> Result<(Part, u8), String> {
     let bytes = std::fs::read(path).map_err(|_| format!("could not read {}", path))?;
@@ -419,7 +419,7 @@ fn node(m: &Mem, p: u64) -> Result<Node, String> {
     })
 }
 
-// What a constant is, as Lean's `ConstantInfo`: its constructor and the fields lll needs before adding it.
+// Where a constant is in the replay: not reached, waiting for what it uses, added.
 #[derive(Clone, Copy, PartialEq)]
 enum State {
     Todo,
@@ -427,6 +427,7 @@ enum State {
     Done,
 }
 
+// A constant of the module: its `ConstantInfo` constructor, its value and its name.
 struct Const {
     kind: u8, // the `ConstantInfo` constructor: axiom, defn, thm, opaque, quot, induct, ctor, rec
     val: u64, // the `...Val` structure

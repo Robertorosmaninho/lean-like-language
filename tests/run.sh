@@ -43,6 +43,16 @@ same() { # description file: `-j 2` and `-j 5` give the verdict and message of o
   done
 }
 same "export/feat" "$tmp/feat.ndjson"
+# the axiom report, in the words of Lean's `#print axioms`, and the same with threads
+want="ok: 751 declarations checked
+'fib_ten' does not depend on any axioms
+'propext' depends on axioms: [propext]
+'Classical.choice' depends on axioms: [Classical.choice]"
+for j in 1 3; do
+  got=$("$lll" export "$tmp/feat.ndjson" -j $j --axioms fib_ten propext Classical.choice 2>&1)
+  [ "$got" = "$want" ] || { echo "FAILED (-j $j): export/feat --axioms"; fail=1; }
+done
+check error "export/feat --axioms (unknown constant)" "$lll" export "$tmp/feat.ndjson" --axioms nope
 tamper() { # sed-expression description
   sed "$1" "$tmp/feat.ndjson" >"$tmp/bad.ndjson"
   check error "export/feat ($2)" "$lll" export "$tmp/bad.ndjson"

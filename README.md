@@ -107,6 +107,8 @@ lll c FILE.lean OUT.c              # like `lean -c`: check everything, then emit
 scripts/lllc OUT.c -o prog         # like `leanc`: compile the C with lll's runtime (needs GMP)
 lll core FILE.core                 # check declarations written directly in the kernel language
 lll export FILE.ndjson [-j N]      # re-check a Lean environment exported by `leanexport` (Lean's NDJSON format)
+lll export FILE.ndjson --axioms NAME...  # then report the axioms NAME depends on, as Lean's `#print axioms`
+lll export FILE.ndjson --axioms    # then list every axiom, with how many theorems depend on it
 ```
 
 `-j N` checks the proofs of theorems on N threads. Each thread reads the export and builds the environment itself, so

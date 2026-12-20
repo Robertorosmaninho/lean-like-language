@@ -423,6 +423,7 @@ pub enum K {
     Let(Box<(E, E, E)>), // type, value, body
     Lit(Nat),
     Str(Rc<String>),   // string literal: `String.ofList [Char.ofNat c, ...]` when it has to be taken apart
+    Bytes(Rc<Vec<u8>>), // byte array literal (Lean 4.38): `ByteArray.mk (Array.mk [UInt8.ofNat b, ...])`
     Proj(u32, u32, E), // field i of a structure (single-constructor inductive, no indices)
 }
 
@@ -524,6 +525,14 @@ pub fn mk_str(s: Rc<String>) -> E {
     node(K::Str(s), 0, false, false, h)
 }
 
+pub fn mk_bytes(b: Rc<Vec<u8>>) -> E {
+    let mut h: u64 = 73;
+    for x in b.iter() {
+        h = mix(h, *x as u64);
+    }
+    node(K::Bytes(b), 0, false, false, h)
+}
+
 pub fn mk_proj(s: u32, i: u32, e: E) -> E {
     let h = mix(mix(mix(67, s as u64), i as u64), e.hash());
     let (lbr, fv, lp) = (e.lbr(), e.fv(), e.lp());
@@ -603,6 +612,7 @@ pub fn expr_eq(a: &E, b: &E) -> bool {
         (K::Let(p), K::Let(q)) => expr_eq(&p.0, &q.0) && expr_eq(&p.1, &q.1) && expr_eq(&p.2, &q.2),
         (K::Lit(x), K::Lit(y)) => x.eq(y),
         (K::Str(x), K::Str(y)) => x == y,
+        (K::Bytes(x), K::Bytes(y)) => x == y,
         (K::Proj(s, i, x), K::Proj(t, j, y)) => s == t && i == j && expr_eq(x, y),
         _ => false,
     }
@@ -785,6 +795,18 @@ pub struct IndVal {
     pub all: Vec<u32>, // the inductives declared together (the mutual block)
     pub is_rec: bool,
     pub nnested: usize,
+    pub flags: IndFlags,
+}
+
+// What the kernel may do with an inductive type. Lean 4.38 (export format 3.2.0) takes them as inputs and checks that
+// each is allowed; before, the kernel derived them, and so does `inductive.rs` for blocks without them.
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub struct IndFlags {
+    pub impredicative: bool, // fields may live in any universe: the type always lives in Prop
+    pub k: bool,             // K-like reduction: one constructor without fields, in Prop
+    pub projs: bool,         // projections are allowed
+    pub eta: bool,           // eta for structures (and unit-like types)
+    pub large_elim: bool,    // the recursor eliminates into any universe
 }
 
 pub struct RecVal {
@@ -863,6 +885,14 @@ pub struct Env {
     pub quot_ind: u32,
     pub quot_mk: u32,
     pub eager_reduce: u32,
+    pub byte_array: u32,
+    pub array_mk: u32,
+    pub uint8: u32,
+    pub uint8_of_nat: u32,
+    // Lean 4.38 semantics (export format 3.2.0): inductive flags, `Quot` in `Sort (max 1 u)`, unit-like types with
+    // fields, eta for partial recursor applications, recursors of small eliminators that do not compute, strings
+    // taken apart into bytes. Off: Lean 4.37, which lll's own frontend follows too.
+    pub renovated: bool,
 }
 
 pub const NONE: u32 = u32::MAX;
@@ -906,6 +936,11 @@ impl Env {
             quot_ind: NONE,
             quot_mk: NONE,
             eager_reduce: NONE,
+            byte_array: NONE,
+            array_mk: NONE,
+            uint8: NONE,
+            uint8_of_nat: NONE,
+            renovated: false,
         }
     }
 
@@ -981,6 +1016,10 @@ impl Env {
             "Quot.ind" => self.quot_ind = id,
             "Quot.mk" => self.quot_mk = id,
             "eagerReduce" => self.eager_reduce = id,
+            "ByteArray" => self.byte_array = id,
+            "Array.mk" => self.array_mk = id,
+            "UInt8" => self.uint8 = id,
+            "UInt8.ofNat" => self.uint8_of_nat = id,
             _ => {}
         }
     }
@@ -1116,8 +1155,10 @@ impl Env {
         // r : α → α → Prop, under α at index 0
         let rel = |a: u32| mk_pi(mk_bvar(a), mk_pi(mk_bvar(a + 1), prop.clone()));
         let quot_id = self.consts.len() as u32;
-        // Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort u
-        let quot_ty = mk_pi(sort_u.clone(), mk_pi(rel(0), sort_u.clone()));
+        // Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort u; from Lean 4.38 on `Sort (max 1 u)`, so that quotients of
+        // propositions are types
+        let quot_sort = if self.renovated { mk_sort(Level::Max(Rc::new(Level::Succ(Rc::new(Level::Zero))), Rc::new(u.clone()))) } else { sort_u.clone() };
+        let quot_ty = mk_pi(sort_u.clone(), mk_pi(rel(0), quot_sort));
         self.push(Const { name: "Quot".to_string(), lparams: us.clone(), ty: quot_ty, kind: Kind::Quot(QUOT_TYPE) })?;
         let quot = |a: u32, r: u32| mk_app_n(&mk_const(quot_id, lu.clone()), &[mk_bvar(a), mk_bvar(r)]);
         // Quot.mk.{u} : {α : Sort u} → (r : α → α → Prop) → α → Quot r
@@ -1189,7 +1230,7 @@ impl Env {
             for (_, cty) in &ctors {
                 ctys.push(cty.clone());
             }
-            self.add_inductive_block(base, lparams.clone(), nparams, vec![ty.clone()], vec![ctys])
+            self.add_inductive_block(base, lparams.clone(), nparams, vec![ty.clone()], vec![ctys], None)
         });
         if let Err(e) = r {
             self.truncate(base);
@@ -1420,6 +1461,14 @@ impl Env {
             }
             K::Lit(n) => return n.to_decimal(),
             K::Str(t) => return format!("{:?}", t.as_str()),
+            K::Bytes(b) => {
+                let mut x = String::from("b\"");
+                for c in b.iter() {
+                    x.push_str(&format!("\\x{:02x}", c));
+                }
+                x.push('"');
+                return x;
+            }
             K::Proj(_, i, x) => return format!("{}.{}", self.show_core(x, names, 2), i + 1),
         };
         if prec >= 1 {
@@ -1444,6 +1493,7 @@ pub struct Tc<'a> {
     whnf_core_cache: KMap<E>,
     infer_cache: KMap<E>,
     infer_only_cache: KMap<E>,
+    unit_like_cache: KMap<bool>,
     eq_cache: HashMap<(EKey, EKey), (), std::hash::BuildHasherDefault<KeyHasher>>,
     fail_cache: HashMap<(EKey, EKey), (), std::hash::BuildHasherDefault<KeyHasher>>,
     lp_cache: HashMap<(u32, u32), Vec<(Rc<Vec<Level>>, E)>>,
@@ -1531,6 +1581,7 @@ impl<'a> Tc<'a> {
             whnf_core_cache: HashMap::default(),
             infer_cache: HashMap::default(),
             infer_only_cache: HashMap::default(),
+            unit_like_cache: HashMap::default(),
             eq_cache: HashMap::default(),
             fail_cache: HashMap::default(),
             lp_cache: HashMap::new(),
@@ -1636,17 +1687,57 @@ impl<'a> Tc<'a> {
         }
     }
 
-    // A structure: one constructor, no indices, not recursive.
-    fn is_struct(&self, ind: u32) -> Option<&'a IndVal> {
+    // A type with eta for structures: one constructor, no indices, not recursive (the `hasEta` flag).
+    fn has_eta(&self, ind: u32) -> Option<&'a IndVal> {
         let env = self.env;
         match &env.consts[ind as usize].kind {
-            Kind::Ind(iv) if iv.ctors.len() == 1 && iv.nindices == 0 && !iv.is_rec => Some(iv),
+            Kind::Ind(iv) if iv.flags.eta => Some(iv),
             _ => None,
         }
     }
 
+    fn ind_val(&self, ind: u32) -> Option<&'a IndVal> {
+        let env = self.env;
+        match &env.consts[ind as usize].kind {
+            Kind::Ind(iv) => Some(iv),
+            _ => None,
+        }
+    }
+
+    // `Array.mk UInt8 [UInt8.ofNat b, ...]`: the data of a byte array literal (Lean 4.38).
+    fn bytes_data(&self, b: &[u8]) -> Option<E> {
+        let env = self.env;
+        if env.array_mk == NONE || env.list_nil == NONE || env.list_cons == NONE || env.uint8 == NONE || env.uint8_of_nat == NONE {
+            return None;
+        }
+        let zero = Rc::new(vec![Level::Zero]);
+        let u8t = mk_const0(env.uint8);
+        let cons = mk_app(mk_const(env.list_cons, zero.clone()), u8t.clone());
+        let mut r = mk_app(mk_const(env.list_nil, zero.clone()), u8t.clone());
+        let mut i = b.len();
+        while i > 0 {
+            i -= 1;
+            let x = mk_app(mk_const0(env.uint8_of_nat), mk_lit(Nat::Small(b[i] as u64)));
+            r = mk_app(mk_app(cons.clone(), x), r);
+        }
+        Some(mk_app(mk_app(mk_const(env.array_mk, zero), u8t), r))
+    }
+
     // field `idx` of `c` if it is a constructor of `st` (string literals are expanded first)
     fn reduce_proj_core(&mut self, c: &E, st: u32, idx: usize) -> Option<E> {
+        if self.env.renovated {
+            // `String` and `ByteArray` have eta, so recursors on their literals only need these projections; the
+            // second field of a string, a proof, does not reduce
+            match &c.k {
+                K::Str(s) => {
+                    return if st == self.env.string && idx == 0 { Some(mk_bytes(Rc::new(s.as_bytes().to_vec()))) } else { None };
+                }
+                K::Bytes(b) => {
+                    return if st == self.env.byte_array && idx == 0 { self.bytes_data(b) } else { None };
+                }
+                _ => {}
+            }
+        }
         let c = match &c.k {
             K::Str(s) => {
                 let x = self.str_lit_to_ctor(s.as_str())?;
@@ -1782,7 +1873,7 @@ impl<'a> Tc<'a> {
     // structures. Not for structures that are propositions without large elimination.
     fn to_ctor_when_struct(&mut self, rv: &RecVal, rec_c: u32, major: &E) -> E {
         let env = self.env;
-        let iv = match self.is_struct(rv.ind) {
+        let iv = match self.has_eta(rv.ind) {
             Some(iv) => iv,
             None => return major.clone(),
         };
@@ -1799,8 +1890,11 @@ impl<'a> Tc<'a> {
             K::Const(i, ls) if *i == rv.ind => ls.clone(),
             _ => return major.clone(),
         };
-        // large-eliminating iff the recursor has one universe more than the first type of its block
-        if rv.all.is_empty() || env.consts[rec_c as usize].lparams.len() == env.consts[rv.all[0] as usize].lparams.len() {
+        // Lean 4.37: large-eliminating iff the recursor has one universe more than the first type of its block (4.38
+        // checks the flag of the major premise's type before)
+        if !env.renovated
+            && (rv.all.is_empty() || env.consts[rec_c as usize].lparams.len() == env.consts[rv.all[0] as usize].lparams.len())
+        {
             return major.clone();
         }
         let ctor = iv.ctors[0];
@@ -1822,6 +1916,12 @@ impl<'a> Tc<'a> {
 
     fn iota(&mut self, c: u32, rv: &'a RecVal, ls: &Rc<Vec<Level>>, args: &[E]) -> Option<E> {
         let env = self.env;
+        if env.renovated {
+            // only recursors of large eliminators compute (the others have no rules)
+            if rv.rules.is_empty() || !self.ind_val(rv.ind).map(|iv| iv.flags.large_elim).unwrap_or(false) {
+                return None;
+            }
+        }
         let major_idx = rv.major_idx();
         if args.len() <= major_idx {
             return None;
@@ -1836,7 +1936,7 @@ impl<'a> Tc<'a> {
         }
         let expanded = match &major.k {
             K::Lit(n) => Some(self.nat_lit_to_ctor(n)),
-            K::Str(s) => {
+            K::Str(s) if !env.renovated => {
                 let x = self.str_lit_to_ctor(s.as_str())?;
                 Some(self.whnf(&x))
             }
@@ -2035,7 +2135,9 @@ impl<'a> Tc<'a> {
 
     pub fn whnf(&mut self, e: &E) -> E {
         match &e.k {
-            K::Sort(_) | K::Pi(_, _) | K::Lam(_, _) | K::Lit(_) | K::Str(_) | K::FVar(_) | K::BVar(_) => return e.clone(),
+            K::Sort(_) | K::Pi(_, _) | K::Lam(_, _) | K::Lit(_) | K::Str(_) | K::Bytes(_) | K::FVar(_) | K::BVar(_) => {
+                return e.clone()
+            }
             _ => {}
         }
         if let Some(r) = self.whnf_cache.get(&key(e)) {
@@ -2134,6 +2236,12 @@ impl<'a> Tc<'a> {
                 }
                 mk_const0(self.env.string)
             }
+            K::Bytes(_) => {
+                if self.env.byte_array == NONE {
+                    return Err("byte array literal without `ByteArray`".to_string());
+                }
+                mk_const0(self.env.byte_array)
+            }
             K::App(_, _) => self.infer_app(e, only)?,
             K::Proj(st, i, x) => self.infer_proj(*st, *i, x, only)?,
             K::Lam(_, _) => self.infer_lam(e, only)?,
@@ -2168,8 +2276,15 @@ impl<'a> Tc<'a> {
             K::Const(c, ls) if *c == st => ls.clone(),
             _ => return Err(format!("projection of something that is not `{}`", env.consts[st as usize].name)),
         };
+        // Lean 4.38: the type has the `hasProjections` flag (one constructor, no indices, not impredicative), and any
+        // field can be projected. Lean 4.37: one constructor, and only proofs out of a proof.
         let (np, ctor) = match &env.consts[st as usize].kind {
-            Kind::Ind(iv) if iv.ctors.len() == 1 && args.len() == iv.nparams + iv.nindices => (iv.nparams, iv.ctors[0]),
+            Kind::Ind(iv) if env.renovated && iv.flags.projs && iv.ctors.len() == 1 && args.len() == iv.nparams => {
+                (iv.nparams, iv.ctors[0])
+            }
+            Kind::Ind(iv) if !env.renovated && iv.ctors.len() == 1 && args.len() == iv.nparams + iv.nindices => {
+                (iv.nparams, iv.ctors[0])
+            }
             _ => return Err(format!("invalid projection of `{}`", env.consts[st as usize].name)),
         };
         let mut t = inst_lparams(&env.consts[ctor as usize].ty, &ls);
@@ -2182,7 +2297,7 @@ impl<'a> Tc<'a> {
             };
             k += 1;
         }
-        let is_prop_type = self.is_prop(&xt)?;
+        let is_prop_type = !env.renovated && self.is_prop(&xt)?;
         let mut j = 0;
         while j < i {
             t = self.whnf(&t);
@@ -2373,6 +2488,7 @@ impl<'a> Tc<'a> {
             (K::Pi(_, _), K::Pi(_, _)) => Some(self.def_eq_binding(a, b)),
             (K::Lit(x), K::Lit(y)) => Some(x.eq(y)),
             (K::Str(x), K::Str(y)) => Some(x == y),
+            (K::Bytes(x), K::Bytes(y)) => Some(x == y),
             _ => None,
         }
     }
@@ -2470,11 +2586,13 @@ impl<'a> Tc<'a> {
         if self.try_eta_struct(&a1, &b1) || self.try_eta_struct(&b1, &a1) {
             return true;
         }
-        if let Some(r) = self.try_str_lit(&a1, &b1) {
-            return r;
-        }
-        if let Some(r) = self.try_str_lit(&b1, &a1) {
-            return r;
+        if !self.env.renovated {
+            if let Some(r) = self.try_str_lit(&a1, &b1) {
+                return r;
+            }
+            if let Some(r) = self.try_str_lit(&b1, &a1) {
+                return r;
+            }
         }
         self.def_eq_unit_like(&a1, &b1)
     }
@@ -2514,9 +2632,15 @@ impl<'a> Tc<'a> {
         true
     }
 
-    // (fun x => t) =?= s  by eta-expanding s
+    // (fun x => t) =?= s  by eta-expanding s. Lean 4.38 also eta-expands a partial application of a recursor of a K-like
+    // or eta type and reduces it on the fresh major premise (lean4#12520).
     fn try_eta(&mut self, a: &E, b: &E) -> bool {
         if !matches!(a.k, K::Lam(_, _)) || matches!(b.k, K::Lam(_, _)) {
+            if self.env.renovated {
+                if let Some(nb) = self.eta_expand_iota_rec(b) {
+                    return self.is_def_eq(a, &nb);
+                }
+            }
             return false;
         }
         let bt = match self.infer(b, true) {
@@ -2532,6 +2656,43 @@ impl<'a> Tc<'a> {
         self.is_def_eq(a, &eb)
     }
 
+    // `rec ps ms` with fewer arguments than the major premise, for a K-like or eta type: `fun xs => rec ps ms xs` with the
+    // fresh major reduced, if it reduces.
+    fn eta_expand_iota_rec(&mut self, s: &E) -> Option<E> {
+        let (f, args) = spine(s);
+        let (c, ls) = match &f.k {
+            K::Const(c, ls) => (*c, ls.clone()),
+            _ => return None,
+        };
+        let env = self.env;
+        let rv = match &env.consts[c as usize].kind {
+            Kind::Rec(rv) => rv,
+            _ => return None,
+        };
+        if args.len() > rv.major_idx() || (!rv.k && self.has_eta(rv.ind).is_none()) {
+            return None;
+        }
+        let n = rv.major_idx() + 1 - args.len();
+        let st = self.infer(s, true).ok()?;
+        let mut st = self.whnf(&st);
+        let mut fvs: Vec<u32> = Vec::with_capacity(n);
+        let mut app = s.clone();
+        while fvs.len() < n {
+            let (d, b) = match &st.k {
+                K::Pi(d, b) => (d.clone(), b.clone()),
+                _ => return None,
+            };
+            let x = self.new_fvar(d);
+            fvs.push(x);
+            app = mk_app(app, mk_fvar(x));
+            let nt = instantiate1(&b, &mk_fvar(x));
+            st = self.whnf(&nt);
+        }
+        let (_, all) = spine(&app);
+        let r = self.iota(c, rv, &ls, &all)?;
+        Some(self.mk_lam_fvars(&fvs, &r))
+    }
+
     // t =?= mk s1 ... sn  where mk is a structure's constructor: compare t.i with si
     fn try_eta_struct(&mut self, t: &E, s: &E) -> bool {
         let ctor = match self.is_ctor_app(s) {
@@ -2542,7 +2703,7 @@ impl<'a> Tc<'a> {
             Kind::Ctor(ind, _, np, nf) => (*ind, *np, *nf),
             _ => return false,
         };
-        if self.is_struct(ind).is_none() {
+        if self.has_eta(ind).is_none() {
             return false;
         }
         let (_, sargs0) = spine(s);
@@ -2599,23 +2760,77 @@ impl<'a> Tc<'a> {
         Some(self.def_eq_core(&w, s))
     }
 
-    // Two elements of a type with one constructor without fields are equal.
+    // Lean 4.38's unit-like types: after the arrows, a type with eta whose fields (instantiated) are all propositions or
+    // unit-like themselves.
+    fn is_unit_like(&mut self, t: &E) -> bool {
+        if let Some(r) = self.unit_like_cache.get(&key(t)) {
+            return *r;
+        }
+        let r = self.is_unit_like_core(t);
+        self.unit_like_cache.insert(key(t), r);
+        r
+    }
+
+    fn is_unit_like_core(&mut self, t: &E) -> bool {
+        let mut i = self.whnf(t);
+        while let K::Pi(d, b) = &i.k {
+            let x = self.new_fvar(d.clone());
+            let n = instantiate1(b, &mk_fvar(x));
+            i = self.whnf(&n);
+        }
+        let (f, args) = spine(&i);
+        let (ind, ls) = match &f.k {
+            K::Const(c, ls) => (*c, ls.clone()),
+            _ => return false,
+        };
+        let ctor = match self.has_eta(ind) {
+            Some(iv) => iv.ctors[0],
+            None => return false,
+        };
+        let mut ct = inst_lparams(&self.env.consts[ctor as usize].ty, &ls);
+        for _ in 0..args.len() {
+            ct = match &ct.k {
+                K::Pi(_, b) => b.clone(),
+                _ => return false,
+            };
+        }
+        ct = instantiate(&ct, &args);
+        while let K::Pi(d, b) = &ct.k {
+            let (d, b) = (d.clone(), b.clone());
+            if !self.is_prop(&d).unwrap_or(false) && !self.is_unit_like(&d) {
+                return false;
+            }
+            let x = self.new_fvar(d);
+            let n = instantiate1(&b, &mk_fvar(x));
+            ct = self.whnf(&n);
+        }
+        true
+    }
+
+    // Two elements of a unit-like type are equal. Lean 4.37: a structure whose constructor has no fields. Lean 4.38: a
+    // structure whose fields are all proofs or unit-like, or a function type into one.
     fn def_eq_unit_like(&mut self, a: &E, b: &E) -> bool {
         let at = match self.infer(a, true) {
             Ok(t) => t,
             Err(_) => return false,
         };
         let at = self.whnf(&at);
-        let ind = match head_const(&at) {
-            Some(i) => i,
-            None => return false,
-        };
-        let ctor = match self.is_struct(ind) {
-            Some(iv) => iv.ctors[0],
-            None => return false,
-        };
-        if !matches!(self.env.consts[ctor as usize].kind, Kind::Ctor(_, _, _, 0)) {
-            return false;
+        if self.env.renovated {
+            if !self.is_unit_like(&at) {
+                return false;
+            }
+        } else {
+            let ind = match head_const(&at) {
+                Some(i) => i,
+                None => return false,
+            };
+            let ctor = match self.has_eta(ind) {
+                Some(iv) => iv.ctors[0],
+                None => return false,
+            };
+            if !matches!(self.env.consts[ctor as usize].kind, Kind::Ctor(_, _, _, 0)) {
+                return false;
+            }
         }
         let bt = match self.infer(b, true) {
             Ok(t) => t,

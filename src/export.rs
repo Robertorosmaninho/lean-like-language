@@ -304,6 +304,7 @@ enum Raw {
     Proj(u32, u32, u32), // structure name, field, term
     Nat(Nat),
     Str(Rc<String>),
+    Bytes(Rc<Vec<u8>>),
     MData(u32),
 }
 
@@ -404,6 +405,7 @@ impl Loader {
             Raw::Proj(s, i, x) => mk_proj(self.const_id(*s)?, *i, g(x)),
             Raw::Nat(n) => mk_lit(n.clone()),
             Raw::Str(s) => mk_str(s.clone()),
+            Raw::Bytes(b) => mk_bytes(b.clone()),
             Raw::MData(x) => g(x),
         })
     }
@@ -427,9 +429,9 @@ impl Loader {
             }
             let s = if let Some(x) = j.get("str") {
                 let pre = x.idx("pre")?;
-                let part = x.str_("str")?;
+                let part = name_component(x.str_("str")?);
                 if pre == 0 {
-                    part.to_string()
+                    part
                 } else {
                     format!("{}.{}", self.name(pre)?, part)
                 }
@@ -518,6 +520,25 @@ impl Loader {
                 Raw::Nat(Nat::from_decimal(s.as_str()))
             } else if let Some(Json::Str(s)) = j.get("strVal") {
                 Raw::Str(Rc::new(s.clone()))
+            } else if let Some(Json::Str(s)) = j.get("byteArrayVal") {
+                // lowercase hexadecimal, two digits per byte
+                let h = s.as_bytes();
+                let digit = |c: u8| match c {
+                    b'0'..=b'9' => Some(c - b'0'),
+                    b'a'..=b'f' => Some(c - b'a' + 10),
+                    _ => None,
+                };
+                if h.len() % 2 != 0 {
+                    return Err("malformed byte array literal".to_string());
+                }
+                let mut v = Vec::with_capacity(h.len() / 2);
+                for p in h.chunks(2) {
+                    match (digit(p[0]), digit(p[1])) {
+                        (Some(a), Some(b)) => v.push(a * 16 + b),
+                        _ => return Err("malformed byte array literal".to_string()),
+                    }
+                }
+                Raw::Bytes(Rc::new(v))
             } else if let Some(x) = j.get("mdata") {
                 Raw::MData(u(x.idx("expr")?))
             } else {
@@ -576,7 +597,15 @@ impl Loader {
         if let Some(x) = j.get("inductive") {
             return self.inductive(x);
         }
-        if j.get("meta").is_some() {
+        if let Some(m) = j.get("meta") {
+            // Format 3.2.0 is Lean 4.38's kernel: inductive flags and the other changes (`Env::renovated`)
+            if let Some(Json::Str(v)) = m.get("format").and_then(|f| f.get("version")) {
+                let mut it = v.split('.').map(|x| x.parse::<u64>().unwrap_or(0));
+                let (a, b) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
+                if self.env.consts.is_empty() {
+                    self.env.renovated = (a, b) >= (3, 2);
+                }
+            }
             return Ok(());
         }
         Err("unknown line".to_string())
@@ -759,7 +788,23 @@ impl Loader {
         if ctors.len() != by_name.len() || by_name.len() != ctor_names.iter().map(|v| v.len()).sum::<usize>() {
             return Err("the constructors do not match the types".to_string());
         }
-        self.env.add_inductive_block(base, lps.to_vec(), nparams, tys, ctys)?;
+        // Lean 4.38: the flags are inputs, which the kernel checks
+        let flags = if self.env.renovated {
+            let mut v = Vec::new();
+            for t in types {
+                v.push(IndFlags {
+                    impredicative: t.bool_("isImpredicative")?,
+                    k: t.bool_("isK")?,
+                    projs: t.bool_("hasProjections")?,
+                    eta: t.bool_("hasEta")?,
+                    large_elim: t.bool_("hasLargeElim")?,
+                });
+            }
+            Some(v)
+        } else {
+            None
+        };
+        self.env.add_inductive_block(base, lps.to_vec(), nparams, tys, ctys, flags)?;
         // Compare what the kernel generated with what Lean exported.
         let mut k = 0;
         while k < types.len() {
@@ -869,6 +914,21 @@ impl Loader {
         let mut tc = Tc::new(&self.env, nl);
         tc.is_def_eq(mine, theirs)
     }
+}
+
+// A string component of a name as written in the name's string, which must tell different names apart: `«a.b»` (one
+// component) is not `a.b` (two). Components that could be confused (a dot, a guillemet, empty, a leading digit like a
+// numeric component) are written between guillemets, with `»` doubled inside.
+fn name_component(c: &str) -> String {
+    let plain = !c.is_empty()
+        && !c.as_bytes()[0].is_ascii_digit()
+        && !c.contains('.')
+        && !c.contains('\u{ab}')
+        && !c.contains('\u{bb}');
+    if plain {
+        return c.to_string();
+    }
+    format!("\u{ab}{}\u{bb}", c.replace('\u{bb}', "\u{bb}\u{bb}"))
 }
 
 // Param(name) ~> Param(position in `ps`), sharing: each shared node is renamed once.

@@ -365,51 +365,61 @@ pub fn show_level(l: &Level, names: &[String]) -> String {
 
 // ------------------------------------------------------------------------------------------- terms
 
+// Combines a hash with a value; a bijection in each argument when the other is fixed (rotation, xor, multiplication
+// by an odd constant, xorshift), so two terms that differ in one child never collide because of the combination.
 fn mix(h: u64, x: u64) -> u64 {
-    let v = h ^ x.wrapping_add(0x9e37_79b9_7f4a_7c15).wrapping_add(h << 6).wrapping_add(h >> 2);
-    v.wrapping_mul(0x0100_0000_01b3)
+    let v = (h.rotate_left(26) ^ x).wrapping_mul(0x9E37_79B9_7F4A_7C15);
+    v ^ (v >> 29)
 }
 
 pub type E = Rc<Expr>;
 
-// 32 bytes, so a node with its reference counts takes 48 (Lean's take 32 to 48): the binder depth and two flags share
-// one word, the hash is 32 bits, and the rare wide cases (`let`, `Sort`) live behind a pointer.
+// 32 bytes, so a node with its reference counts takes 48 (Lean's take 32 to 48): the binder depth, two flags and the
+// hash share one word, like Lean 4's `Expr.Data`, and the rare wide cases (`let`, `Sort`) live behind a pointer.
+// The hash has 42 bits: hashes are structural, so a collision between two terms is inherited by every term built over
+// them the same way, and with 32 bits the long chains of a computation (`acc + 1 + 1 ...`) collided and made each
+// cache lookup walk the chain.
 pub struct Expr {
     pub k: K,
-    meta: u32, // bits 0..30: 1 + the largest loose de Bruijn index; bit 30: has a free variable; bit 31: has a universe parameter
-    h: u32,
+    // bits 0..20: 1 + the largest loose de Bruijn index (20 bits, as in Lean); bit 20: has a free variable;
+    // bit 21: has a universe parameter; bits 22..64: hash
+    meta: u64,
 }
 
-const LBR_MAX: u32 = (1 << 30) - 1;
+const LBR_BITS: u32 = 20;
+const LBR_MAX: u32 = (1 << LBR_BITS) - 1;
+const FV_BIT: u64 = 1 << LBR_BITS;
+const LP_BIT: u64 = 1 << (LBR_BITS + 1);
+const HASH_SHIFT: u32 = LBR_BITS + 2;
 
 impl Expr {
     #[inline]
     pub fn lbr(&self) -> u32 {
-        self.meta & LBR_MAX
+        (self.meta as u32) & LBR_MAX
     }
     #[inline]
     pub fn fv(&self) -> bool {
-        self.meta & (1 << 30) != 0
+        self.meta & FV_BIT != 0
     }
     #[inline]
     pub fn lp(&self) -> bool {
-        self.meta & (1 << 31) != 0
+        self.meta & LP_BIT != 0
     }
     // Spread over 64 bits: hash tables take their bucket and their tag from different ends.
     #[inline]
     pub fn hash(&self) -> u64 {
-        (self.h as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+        (self.meta >> HASH_SHIFT).wrapping_mul(0x9E37_79B9_7F4A_7C15)
     }
 }
 
 fn node(k: K, lbr: u32, fv: bool, lp: bool, h: u64) -> E {
     if lbr > LBR_MAX {
-        // more than a billion nested binders: refuse rather than wrap around
+        // a loose bound variable under more than a million binders: refuse rather than wrap around (as Lean does)
         eprintln!("error: term nested too deeply");
         std::process::exit(1);
     }
-    let meta = lbr | (if fv { 1 << 30 } else { 0 }) | (if lp { 1 << 31 } else { 0 });
-    Rc::new(Expr { k, meta, h: (h ^ (h >> 32)) as u32 })
+    let meta = lbr as u64 | (if fv { FV_BIT } else { 0 }) | (if lp { LP_BIT } else { 0 }) | ((h >> HASH_SHIFT) << HASH_SHIFT);
+    Rc::new(Expr { k, meta })
 }
 
 pub enum K {
@@ -1509,6 +1519,12 @@ pub struct Tc<'a> {
     unit_like_cache: KMap<bool>,
     eq_cache: HashMap<(EKey, EKey), (), std::hash::BuildHasherDefault<KeyHasher>>,
     fail_cache: HashMap<(EKey, EKey), (), std::hash::BuildHasherDefault<KeyHasher>>,
+    // Pairs found not definitionally equal (outside eager mode, which reduces differently): a comparison repeated
+    // under different contexts, like the arguments of each step of an unfolding chain, is decided once.
+    neq_cache: HashMap<(EKey, EKey), (), std::hash::BuildHasherDefault<KeyHasher>>,
+    // Inside a comparison the machine could not decide: it evaluated both sides already, and trying it again on each
+    // nested pair (the fields of two long constructor chains) would walk the values once per level.
+    machine_gave_up: u32,
     lp_cache: HashMap<(u32, u32), Vec<(Rc<Vec<Level>>, E)>>,
     eager: bool,
     machine: Option<crate::machine::Machine<'a>>, // closed terms keep their values for the whole check
@@ -1599,6 +1615,8 @@ impl<'a> Tc<'a> {
             unit_like_cache: HashMap::default(),
             eq_cache: HashMap::default(),
             fail_cache: HashMap::default(),
+            neq_cache: HashMap::default(),
+            machine_gave_up: 0,
             lp_cache: HashMap::new(),
             eager: false,
             machine: None,
@@ -2454,7 +2472,11 @@ impl<'a> Tc<'a> {
         if self.eq_cache.contains_key(&k) {
             return true;
         }
-        if self.closed_data(a, b) {
+        if self.neq_cache.contains_key(&k) {
+            return false;
+        }
+        let mut undecided = false;
+        if self.machine_gave_up == 0 && self.closed_data(a, b) {
             let env = self.env;
             let m = self.machine.get_or_insert_with(|| crate::machine::Machine::new(env));
             match m.closed_def_eq(a, b) {
@@ -2463,12 +2485,16 @@ impl<'a> Tc<'a> {
                     return true;
                 }
                 Some(false) => return false,
-                None => {}
+                None => undecided = true,
             }
         }
+        self.machine_gave_up += undecided as u32;
         let r = self.def_eq_core(a, b);
+        self.machine_gave_up -= undecided as u32;
         if r {
             self.eq_cache.insert(k, ());
+        } else if !self.eager {
+            self.neq_cache.insert(k, ());
         }
         r
     }

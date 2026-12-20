@@ -16,8 +16,8 @@ says how that is tested, what the tests have found, where lll and Lean differ on
 | Test | Result |
 |---|---|
 | [Lean Kernel Arena](https://arena.lean-lang.org), Lean 4.38.0-rc1 | **444 of 444** expected verdicts (Lean's `leanchecker`: 443) |
-| Lean's `Init` and `Std`, all of Mathlib (707,508 declarations), Anthropic's VP ≠ VNP (719,880) | every declaration accepted, as by Lean |
-| VP ≠ VNP's axioms | the same report as Lean's `#print axioms` |
+| Lean's `Init` and `Std`, all of Mathlib (707,508 declarations), Anthropic's VP ≠ VNP (719,880), the Lean proof of the Riemann hypothesis, compact edition (770,254) | every declaration accepted, as by Lean |
+| The axioms of VP ≠ VNP and of the Riemann hypothesis's five main theorems | the same report as Lean's `#print axioms` |
 | `tests/run.sh` | 49 files and tampered exports that must be rejected, each for its reason |
 
 CI runs the whole arena and the suite on every change, on Linux and macOS, and again with overflow checks and debug

@@ -24,9 +24,10 @@ release (`leanchecker`) and by `lll export`:
 | `Std` (4.38.0-rc1) | 117,797 | 33.6 s, 0.73 GB | **17.2 s**, 0.77 GB | 1.9× | 6.9 s, 5.9 GB |
 | All of Mathlib (4.33.1) ¹ | 707,508 | 956 s, 10.1 GB | **477 s**, 11.5 GB | 2.0× | |
 | Anthropic's VP ≠ VNP (4.33.1) | 719,880 | 986 s, 10.4 GB | **491 s**, 11.8 GB | 2.0× | |
+| The Lean proof of the Riemann hypothesis, compact edition (4.35.0) | 770,254 | 1,710 s, 11.6 GB | **873 s**, 14.7 GB | 2.0× | |
 
-- For `Init` and `Std`, `leanchecker --from-export` reads the same export as lll. For Mathlib and VP ≠ VNP, Lean
-  4.33.1's `leanchecker --fresh` replays the library from Lean's `.olean` files, and lll checks the same
+- For `Init` and `Std`, `leanchecker --from-export` reads the same export as lll. For the others, Lean's
+  `leanchecker --fresh` replays the library from Lean's `.olean` files, and lll checks the same
   environment exported by lean4export through a pipe. lll's time is that of the checker alone.
 - [VP ≠ VNP](https://github.com/anthropics/formal-math/tree/main/vp-vnp) is a proof written by an internal Claude
   model: 324 files, 72,932 lines. Lean 4.33.1's `leanchecker --fresh Solution` replays everything the solution
@@ -34,6 +35,12 @@ release (`leanchecker`) and by `lll export`:
   own build of the project, elaboration included, takes 182 s on 32 threads (1,612 s of CPU). The closure of its
   five main theorems alone (63,236 declarations) takes lll 20.9 s and 0.75 GB, or 8.5 s and 5.8 GB with `-j 8`.
   lll's axiom report agrees with Lean's `#print axioms`.
+- [The proof of the Riemann hypothesis](https://github.com/lsernau/grh-lean) (and of GRH for Dirichlet
+  L-functions) is the compact edition, about 76,000 lines, of Levent Alpöge's proof with Claude, shortened at
+  Anthropic. Lean 4.35.0's `leanchecker --fresh Main` replays everything its five main theorems depend on, Mathlib
+  included; lll checks the same environment exported with lean4export built for 4.35.0. lll's axiom report agrees
+  with Lean's `#print axioms` on all five: `propext`, `Classical.choice` and `Quot.sound`. Lean's own build of the
+  project takes about an hour on 32 threads, with Mathlib from its cache.
 - `-j N` checks the proofs of theorems on N threads. Each thread builds the environment itself, so memory grows
   N-fold.
 

@@ -39,10 +39,11 @@ ok: 1 definitions checked, 1 theorems proved
 - 🛡️ **A kernel you can trust, built by a compiler that proves it.** Rattle proves lll itself memory-safe and free of
   undefined behavior. The kernel follows Lean's type theory, and every speed-up comes with a written soundness
   argument and a test that would catch it breaking.
-- 📚 **Checks Lean's own libraries.** `lll export` reads the kernel export format of Lean's `leanexport` and
-  re-checks every declaration, inductive types and recursors included: all of Lean's `Init` (62,454 declarations)
-  passes, 2.4× faster than Lean's own `leanchecker`. It also passes all 444 tests of the
-  [Lean Kernel Arena](https://arena.lean-lang.org) (Lean 4.38), the bad ones included.
+- 📚 **Checks real libraries.** `lll export` reads the kernel export format of Lean's `leanexport` and re-checks
+  every declaration, inductive types and recursors included: Lean's `Init` and `Std`, **all of Mathlib** (838,926
+  declarations) and Anthropic's [VP ≠ VNP](https://github.com/anthropics/formal-math/tree/main/vp-vnp) formalization
+  pass, 1.4–2.1× faster than Lean's own `leanchecker`. It also passes all 444 tests of the
+  [Lean Kernel Arena](https://arena.lean-lang.org) (Lean 4.38), the bad ones included, 10× faster.
 - 🎯 **Honest comparisons.** lll elaborates your file into the same kernel terms Lean 4.37 produces (`casesOn`,
   `brecOn`, `Decidable` instances…) and checks them the same way. No shortcuts: if the proof is false, the kernel
   rejects it.
@@ -51,7 +52,8 @@ ok: 1 definitions checked, 1 theorems proved
 
 ## Benchmarks
 
-Intel i9-13900K, Ubuntu 24.04, Lean 4.37.1, all runs pinned to the P-cores. lll is the proved Rattle build at `-O3`.
+Intel i9-13900K, Ubuntu 24.04, all runs pinned to the P-cores; Lean 4.37.1 for the van der Waerden table, the
+release each library pins otherwise. lll is the proved Rattle build at `-O3`.
 
 **A real proof workload:** a table of van der Waerden numbers, proved by exhaustive search in **4,366 lemmas** of
 the form `… := by decide +kernel` (`W(3,3) = 27`, `w(2;3,7) = 46`, `w(2;4,5) = 55`, and five more).
@@ -66,15 +68,38 @@ the form `… := by decide +kernel` (`W(3,3) = 27`, `w(2;3,7) = 46`, `w(2;4,5) =
 ¹ `(kernel) deterministic timeout`: Lean's kernel gives up on 10 of the lemmas at its default `maxHeartbeats`, so
 Lean's time is a lower bound for checking the whole file.
 
-**Lean's own standard library:** all of `Init` (62,454 declarations, a 369 MB export from Lean's `leanexport`),
-re-checked from scratch by each kernel, single-threaded:
+**Re-checking real libraries.** Every declaration re-checked from scratch, one thread each, by the official checker
+of the same Lean release and by `lll export` (CPU time; peak memory):
 
-| | Lean's `leanchecker --fresh` | [nanoda](https://github.com/ammkrn/nanoda_lib) 0.4.31 (Rust) | `lll export` |
-|---|---|---|---|
-| Check all of `Init` | 24.3 s | 20.1 s | **10.0 s** (2.4× faster than Lean) |
-| Peak memory | 629 MB | **456 MB** | 762 MB (the others win: being worked on) |
+| Library (Lean release) | Declarations | `leanchecker` | lll | |
+|---|---|---|---|---|
+| `Init` (4.38.0-rc1) | 69,956 | 21.4 s, 0.47 GB | **10.6 s**, 0.81 GB | 2.0× faster |
+| `Std` (4.38.0-rc1) | 117,797 | 33.9 s, 0.74 GB | **17.8 s**, 1.6 GB | 1.9× faster |
+| All of Mathlib (4.38.0-rc1) | 838,926 | 656 s, 6.0 GB | **455 s**, 22.7 GB | 1.4× faster |
+| Anthropic's VP ≠ VNP ² (4.33.1) | 719,880 | 986 s, 10.4 GB | **478 s**, 21.3 GB | 2.1× faster |
 
-lll's time includes reading the export (`leanchecker` maps Lean's binary `.olean` files instead).
+`leanchecker --from-export` reads the same export as lll (Mathlib's comes through a pipe from `leanexport`, hence CPU
+time). ² [`anthropics/formal-math/vp-vnp`](https://github.com/anthropics/formal-math/tree/main/vp-vnp), a proof
+written by an internal Claude model: 324 files, 72,932 lines. Lean 4.33.1's `leanchecker --fresh Solution` replays
+everything the solution depends on from Lean's `.olean` files; lll checks the same environment exported with
+lean4export v4.33.0. Lean's own build of the project, elaboration included, takes 182 s on 32 threads (1,612 s of
+CPU). The closure of its five main theorems alone (63,236 declarations) takes lll 22 s, or 9.3 s with `-j 8`, and
+lll's axiom report agrees with Lean's `#print axioms`.
+
+lll uses 1.7–3.8× the memory of `leanchecker` here, being worked on: it keeps a second copy of every term that
+mentions a universe parameter (Lean names parameters, lll numbers them per declaration), and its nodes take 48
+bytes to Lean's 32.
+
+**The Lean Kernel Arena** (444 tests, Lean 4.38.0-rc1, same machine): lll answers all 444 as expected, Lean's
+`leanchecker` 443 (it accepts `bad-prelude/nat-add-native`: by design it trusts the prelude's `Nat` operations). On
+the 443 both get right, lll takes 40.2 s to `leanchecker`'s 413.6 s and is faster on each of the 26 tests that take
+either more than 0.2 s (`perf/discarded-argument-chain`: 324.6 s against 4.5 s); the sum of peak memories is
+18.8 GB against 71.5 GB, though lll takes more on 14 tests.
+
+**Where the speed comes from.** Proofs by computation (`decide`, kernel reduction) are where lll's kernel differs
+most from Lean's (a call-by-need evaluator, native big numbers, memoized calls): 1.2–73× faster in the arena's
+performance tests, and 8× on the van der Waerden table, where Lean's time also includes elaboration. Ordinary library proofs are mostly type inference and
+unfolding, where Lean's C++ kernel is already lean: there lll is 1.4–2× faster.
 
 **A small program with five theorems** (`tests/Example.lean`), measured before lll's call-by-need fast path
 (lll is faster than this today):
@@ -187,7 +212,7 @@ lll is a **subset** of Lean 4, growing toward real-world files.
 - 🚧 User-defined `structure`, `inductive` and `class` declarations in `.lean` files.
 - 🚧 Tactics beyond `decide` and `rfl`.
 - ✅ `unsafe` and `partial` declarations in exports, checked with the rules of Lean's kernel.
-- 🔭 Checking Mathlib through `lll export`.
+- ✅ All of Mathlib through `lll export` (Lean 4.38.0-rc1), and exports of Lean 4.33 to 4.38.
 
 Known differences from Lean: structural recursion only; `Nat.le` is a definition (`Nat.ble n m = true`) rather
 than an inductive; `IO`, `String` and `toString` are kernel axioms; numeric patterns go up to 64; Lean's auxiliary

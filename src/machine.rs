@@ -41,7 +41,7 @@ enum C {
 #[derive(Clone)]
 enum Val {
     Lit(Nat),
-    Ctor(u32, Rc<Vec<Th>>),                // constructor with all its arguments (parameters and fields)
+    Ctor(u32, Rc<Vec<Level>>, Rc<Vec<Th>>), // constructor, its universes, all its arguments (parameters and fields)
     Clo(Rc<C>, Env),                       // body of a λ and its environment
     Pap(u32, Rc<Vec<Level>>, Rc<Vec<Th>>), // constructor, recursor or Nat operation awaiting arguments
 }
@@ -93,10 +93,11 @@ fn thunk(t: Ts) -> Th {
 
 type Env0 = crate::kernel::Env;
 
-struct Machine<'a> {
+pub struct Machine<'a> {
     env: &'a Env0,
     consts: HashMap<u32, Vec<(Rc<Vec<Level>>, Th)>>, // per constant and universes: the thunk of the value
-    rules: Vec<Vec<(u32, Rc<Vec<Level>>, Rc<C>)>>, // per recursor: (constructor, universes, compiled rule)
+    closed: HashMap<usize, (E, Rc<C>)>, // per closed subterm (by address; the term is kept alive): its shared thunk
+    rules: HashMap<u32, Vec<(u32, Rc<Vec<Level>>, Rc<C>)>>, // per recursor: (constructor, universes, compiled rule)
     stack: Vec<Frame>,
 }
 
@@ -122,7 +123,10 @@ impl<'a> Machine<'a> {
         Rc::new(match &e.k {
             K::BVar(i) => C::Var(*i),
             K::Lam(_, b) => C::Lam(self.compile(b)),
-            K::Let(_, v, b) => C::Let(self.compile_arg(v), self.compile(b)),
+            K::Let(lx) => {
+                let (_, v, b) = (&lx.0, &lx.1, &lx.2);
+                C::Let(self.compile_arg(v), self.compile(b))
+            }
             K::App(_, _) => {
                 let mut args: Vec<Rc<C>> = Vec::new();
                 let mut h = e;
@@ -142,15 +146,21 @@ impl<'a> Machine<'a> {
 
     // A closed subterm becomes a thunk shared by all evaluations of this code.
     fn compile_arg(&mut self, e: &E) -> Rc<C> {
-        let shareable = e.lbr == 0 && matches!(e.k, K::App(_, _) | K::Let(_, _, _) | K::Proj(_, _, _) | K::Lam(_, _));
+        let shareable = e.lbr() == 0 && matches!(e.k, K::App(_, _) | K::Let(_) | K::Proj(_, _, _) | K::Lam(_, _));
         if !shareable {
             return self.compile(e);
         }
+        let key = Rc::as_ptr(e) as usize;
+        if let Some((_, c)) = self.closed.get(&key) {
+            return c.clone();
+        }
         let c = self.compile(e);
-        Rc::new(C::Shared(match &*c {
+        let r = Rc::new(C::Shared(match &*c {
             C::Lam(b) => thunk(Ts::Done(Val::Clo(b.clone(), None))),
             _ => thunk(Ts::Todo(c, None)),
-        }))
+        }));
+        self.closed.insert(key, (e.clone(), r.clone()));
+        r
     }
 
     fn const_thunk(&mut self, c: u32, ls: &Rc<Vec<Level>>) -> Th {
@@ -233,7 +243,7 @@ impl<'a> Machine<'a> {
                             _ => return Err(()),
                         },
                         Frame::NatY(op, x) => match v {
-                            Val::Lit(y) => St::Ret(self.nat(op, &x, &y)),
+                            Val::Lit(y) => St::Ret(self.nat(op, &x, &y)?),
                             _ => return Err(()),
                         },
                     }
@@ -269,7 +279,7 @@ impl<'a> Machine<'a> {
 
     fn proj(&mut self, sid: u32, i: u32, v: Val) -> R<St> {
         match v {
-            Val::Ctor(c, args) => {
+            Val::Ctor(c, _, args) => {
                 let np = match &self.env.consts[c as usize].kind {
                     Kind::Ctor(ind, _, np, _) => {
                         if *ind != sid {
@@ -350,19 +360,19 @@ impl<'a> Machine<'a> {
                 if self.nat_op(c).is_some() {
                     return Ok(St::Ret(Val::Pap(c, ls.clone(), Rc::new(Vec::new()))));
                 }
-                let body = if ls.is_empty() || !v.lp { v.clone() } else { inst_lparams(v, ls) };
+                let body = if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, ls) };
                 St::Eval(self.compile(&body), None)
             }
             Kind::Ctor(_, _, np, nf) => {
                 if c == env.nat_zero {
                     St::Ret(Val::Lit(Nat::zero()))
                 } else if np + nf == 0 {
-                    St::Ret(Val::Ctor(c, Rc::new(Vec::new())))
+                    St::Ret(Val::Ctor(c, ls.clone(), Rc::new(Vec::new())))
                 } else {
                     St::Ret(Val::Pap(c, ls.clone(), Rc::new(Vec::new())))
                 }
             }
-            Kind::Rec(_, _, _, _, _) => St::Ret(Val::Pap(c, ls.clone(), Rc::new(Vec::new()))),
+            Kind::Rec(_) => St::Ret(Val::Pap(c, ls.clone(), Rc::new(Vec::new()))),
             _ => return Err(()), // axioms, theorems and types: the regular kernel handles them
         })
     }
@@ -370,7 +380,7 @@ impl<'a> Machine<'a> {
     fn arity(&self, c: u32) -> usize {
         match &self.env.consts[c as usize].kind {
             Kind::Ctor(_, _, np, nf) => np + nf,
-            Kind::Rec(_, np, ni, nm, _) => np + 1 + nm + ni + 1,
+            Kind::Rec(rv) => rv.major_idx() + 1,
             _ => 2, // binary Nat operations
         }
     }
@@ -383,10 +393,10 @@ impl<'a> Machine<'a> {
                     self.stack.push(Frame::Succ);
                     return Ok(St::Force(args[0].clone()));
                 }
-                Ok(St::Ret(Val::Ctor(c, Rc::new(args))))
+                Ok(St::Ret(Val::Ctor(c, ls.clone(), Rc::new(args))))
             }
-            Kind::Rec(_, np, ni, nm, _) => {
-                let major = args[np + 1 + nm + ni].clone();
+            Kind::Rec(rv) => {
+                let major = args[rv.major_idx()].clone();
                 self.stack.push(Frame::Rec(c, ls.clone(), args));
                 Ok(St::Force(major))
             }
@@ -400,30 +410,62 @@ impl<'a> Machine<'a> {
         }
     }
 
-    fn nat(&self, op: u32, x: &Nat, y: &Nat) -> Val {
+    // The kernel's Nat extensions (`Tc::reduce_nat`); results too large for it make the machine give up.
+    fn nat(&self, op: u32, x: &Nat, y: &Nat) -> R<Val> {
         let env = self.env;
-        let b = |t: bool| Val::Ctor(if t { env.bool_true } else { env.bool_false }, Rc::new(Vec::new()));
-        match op {
-            0 => Val::Lit(x.add(y)),
-            1 => Val::Lit(x.sub(y)),
-            2 => Val::Lit(x.mul(y)),
-            3 => Val::Lit(x.div(y)),
-            4 => Val::Lit(x.rem(y)),
-            5 => b(x.eq(y)),
-            _ => b(x.le(y)),
+        let b = |t: bool| Val::Ctor(if t { env.bool_true } else { env.bool_false }, Rc::new(Vec::new()), Rc::new(Vec::new()));
+        const MAX: usize = 128 * 1024 * 1024;
+        let r = match op {
+            0 => x.add(y),
+            1 => x.sub(y),
+            2 => x.mul(y),
+            3 => x.div(y),
+            4 => x.rem(y),
+            5 => return Ok(b(x.eq(y))),
+            6 => return Ok(b(x.le(y))),
+            7 => {
+                let k = match y.small() {
+                    Some(k) if k <= u32::MAX as u64 => k,
+                    _ => return Err(()),
+                };
+                if k != 0 && x.size_bytes() > MAX / (k as usize) {
+                    return Err(());
+                }
+                x.pow(k)
+            }
+            8 => x.gcd(y),
+            9 => x.land(y),
+            10 => x.lor(y),
+            11 => x.xor(y),
+            12 => {
+                let k = match y.small() {
+                    Some(k) if k <= u32::MAX as u64 => k,
+                    _ => return Err(()),
+                };
+                if !x.is_zero() && x.size_bytes() + (k as usize) / 8 + 1 > MAX {
+                    return Err(());
+                }
+                x.shl(k)
+            }
+            13 => x.shr(y),
+            _ => return Err(()),
+        };
+        if r.size_bytes() > MAX {
+            return Err(());
         }
+        Ok(Val::Lit(r))
     }
 
     // ι: the recursor `c` with the major premise already evaluated to `major`.
     fn iota(&mut self, c: u32, ls: &Rc<Vec<Level>>, args: Vec<Th>, major: Val) -> R<St> {
         let env = self.env;
-        let (ind, np, nm, rules) = match &env.consts[c as usize].kind {
-            Kind::Rec(ind, np, _, nm, rules) => (*ind, *np, *nm, rules),
+        let (ind, npre, rules) = match &env.consts[c as usize].kind {
+            Kind::Rec(rv) => (rv.ind, rv.nparams + rv.nmotives + rv.nminors, &rv.rules),
             _ => return Err(()),
         };
-        // the rule's arguments: parameters, motive, minor premises and the constructor fields
-        let mut all: Vec<Th> = Vec::with_capacity(np + 1 + nm + 2);
-        all.extend(args[..np + 1 + nm].iter().cloned());
+        // the rule's arguments: parameters, motives, minor premises and the constructor fields
+        let mut all: Vec<Th> = Vec::with_capacity(npre + 2);
+        all.extend(args[..npre].iter().cloned());
         let cidx: usize = match major {
             Val::Lit(n) => {
                 if ind != env.nat {
@@ -436,7 +478,7 @@ impl<'a> Machine<'a> {
                     1
                 }
             }
-            Val::Ctor(cc, cargs) => match &env.consts[cc as usize].kind {
+            Val::Ctor(cc, _, cargs) => match &env.consts[cc as usize].kind {
                 Kind::Ctor(ci, idx, cnp, _) => {
                     if *ci != ind || cargs.len() < *cnp {
                         return Err(());
@@ -452,22 +494,28 @@ impl<'a> Machine<'a> {
             Some(r) => r,
             None => return Err(()),
         };
-        if all.len() != np + 1 + nm + rule.nfields {
+        match &env.consts[rule.ctor as usize].kind {
+            Kind::Ctor(ci, idx, _, _) if *ci == ind && *idx == cidx => {}
+            _ => return Err(()),
+        }
+        if all.len() != npre + rule.nfields {
             return Err(());
         }
         let mut found: Option<Rc<C>> = None;
-        for (ci, l, code) in self.rules[c as usize].iter() {
-            if *ci == cidx as u32 && (Rc::ptr_eq(l, ls) || **l == **ls) {
-                found = Some(code.clone());
-                break;
+        if let Some(v) = self.rules.get(&c) {
+            for (ci, l, code) in v.iter() {
+                if *ci == cidx as u32 && (Rc::ptr_eq(l, ls) || **l == **ls) {
+                    found = Some(code.clone());
+                    break;
+                }
             }
         }
         let code = match found {
             Some(code) => code,
             None => {
-                let rhs = if ls.is_empty() || !rule.rhs.lp { rule.rhs.clone() } else { inst_lparams(&rule.rhs, ls) };
+                let rhs = if ls.is_empty() || !rule.rhs.lp() { rule.rhs.clone() } else { inst_lparams(&rule.rhs, ls) };
                 let code = self.compile(&rhs);
-                self.rules[c as usize].push((cidx as u32, ls.clone(), code.clone()));
+                self.rules.entry(c).or_default().push((cidx as u32, ls.clone(), code.clone()));
                 code
             }
         };
@@ -487,15 +535,31 @@ impl<'a> Machine<'a> {
                         return Ok(false);
                     }
                 }
-                (Val::Ctor(c, xs), Val::Ctor(d, ys)) => {
-                    if c != d || xs.len() != ys.len() {
+                (Val::Ctor(c, lx, xs), Val::Ctor(d, ly, ys)) => {
+                    if c != d || xs.len() != ys.len() || lx.len() != ly.len() {
                         return Ok(false);
                     }
-                    match &self.env.consts[c as usize].kind {
-                        Kind::Ctor(_, _, 0, _) => {}
-                        _ => return Err(()), // with parameters (types): the regular kernel compares
-                    }
                     let mut i = 0;
+                    while i < lx.len() {
+                        if !level_eq(&lx[i], &ly[i]) {
+                            return Err(()); // the regular kernel compares the universes and the types
+                        }
+                        i += 1;
+                    }
+                    // Parameters are types and the like, which the machine does not evaluate: they must be the very
+                    // same closed term (constants and closed subterms are shared, see `const_thunk` and
+                    // `compile_arg`). Otherwise the regular kernel compares.
+                    let np = match &self.env.consts[c as usize].kind {
+                        Kind::Ctor(_, _, np, _) => *np,
+                        _ => return Err(()),
+                    };
+                    let mut i = 0;
+                    while i < np && i < xs.len() {
+                        if !Rc::ptr_eq(&xs[i], &ys[i]) {
+                            return Err(());
+                        }
+                        i += 1;
+                    }
                     while i < xs.len() {
                         work.push((xs[i].clone(), ys[i].clone()));
                         i += 1;
@@ -540,37 +604,49 @@ impl<'a> Machine<'a> {
 // `Some(true)`: both reduce to the same data. `Some(false)`: they reduce to different literals, or to different
 // constructors of a type that is not `Prop`, and the kernel would reach the same answer. `None`: unknown; the
 // regular kernel decides.
-pub fn closed_def_eq(env: &Env0, a: &E, b: &E) -> Option<bool> {
-    let mut rules = Vec::with_capacity(env.consts.len());
-    rules.resize_with(env.consts.len(), Vec::new);
-    let mut m = Machine { env, consts: HashMap::new(), rules, stack: Vec::new() };
-    let ca = m.compile(a);
-    let cb = m.compile(b);
-    let x = match m.run(St::Eval(ca, None)) {
-        Ok(v) => v,
-        Err(_) => return None,
-    };
-    let y = match m.run(St::Eval(cb, None)) {
-        Ok(v) => v,
-        Err(_) => return None,
-    };
-    match (&x, &y) {
-        (Val::Lit(p), Val::Lit(q)) => return Some(p.eq(q)),
-        (Val::Ctor(c, _), Val::Ctor(d, _)) => {
-            if c != d {
-                let (ic, id) = (m.ind_of(*c), m.ind_of(*d));
-                if let (Some(ic), Some(id)) = (ic, id) {
-                    if ic == id && m.in_type(ic) {
-                        return Some(false);
-                    }
-                }
-                return None;
-            }
-        }
-        _ => {}
+impl<'a> Machine<'a> {
+    pub fn new(env: &'a Env0) -> Machine<'a> {
+        Machine { env, consts: HashMap::new(), closed: HashMap::new(), rules: HashMap::new(), stack: Vec::new() }
     }
-    match m.same(x, y) {
-        Ok(true) => Some(true),
-        _ => None,
+
+    // Kept for the whole check of a declaration: compiled constants and evaluated closed thunks are reused. After a
+    // failure, thunks left `Busy` stay so (their evaluation is deterministic and would fail again).
+    pub fn closed_def_eq(&mut self, a: &E, b: &E) -> Option<bool> {
+        let r = self.closed_def_eq_core(a, b);
+        self.stack.clear();
+        r
+    }
+
+    fn closed_def_eq_core(&mut self, a: &E, b: &E) -> Option<bool> {
+        let m = self;
+        let ca = m.compile(a);
+        let cb = m.compile(b);
+        let x = match m.run(St::Eval(ca, None)) {
+            Ok(v) => v,
+            Err(_) => return None,
+        };
+        let y = match m.run(St::Eval(cb, None)) {
+            Ok(v) => v,
+            Err(_) => return None,
+        };
+        match (&x, &y) {
+            (Val::Lit(p), Val::Lit(q)) => return Some(p.eq(q)),
+            (Val::Ctor(c, _, _), Val::Ctor(d, _, _)) => {
+                if c != d {
+                    let (ic, id) = (m.ind_of(*c), m.ind_of(*d));
+                    if let (Some(ic), Some(id)) = (ic, id) {
+                        if ic == id && m.in_type(ic) {
+                            return Some(false);
+                        }
+                    }
+                    return None;
+                }
+            }
+            _ => {}
+        }
+        match m.same(x, y) {
+            Ok(true) => Some(true),
+            _ => None,
+        }
     }
 }

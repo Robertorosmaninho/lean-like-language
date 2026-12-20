@@ -285,6 +285,126 @@ impl Nat {
         from_limbs(r)
     }
 
+    // Size in bytes of the number's limbs, as the bound on numerals the Lean kernel computes (LEAN_NAT_MAX_SIZE).
+    pub fn size_bytes(&self) -> usize {
+        match self {
+            Nat::Small(_) => 8,
+            Nat::Big(v) => v.len() * 4,
+        }
+    }
+
+    fn bitwise(&self, o: &Nat, op: u32) -> Nat {
+        if let (Nat::Small(a), Nat::Small(b)) = (self, o) {
+            return Nat::Small(match op {
+                0 => *a & *b,
+                1 => *a | *b,
+                _ => *a ^ *b,
+            });
+        }
+        let (a, b) = (limbs(self), limbs(o));
+        let n = if a.len() > b.len() { a.len() } else { b.len() };
+        let mut out = Vec::with_capacity(n);
+        let mut i = 0;
+        while i < n {
+            let x = if i < a.len() { a[i] } else { 0 };
+            let y = if i < b.len() { b[i] } else { 0 };
+            out.push(match op {
+                0 => x & y,
+                1 => x | y,
+                _ => x ^ y,
+            });
+            i += 1;
+        }
+        from_limbs(out)
+    }
+
+    pub fn land(&self, o: &Nat) -> Nat {
+        self.bitwise(o, 0)
+    }
+
+    pub fn lor(&self, o: &Nat) -> Nat {
+        self.bitwise(o, 1)
+    }
+
+    pub fn xor(&self, o: &Nat) -> Nat {
+        self.bitwise(o, 2)
+    }
+
+    pub fn shl(&self, k: u64) -> Nat {
+        if self.is_zero() {
+            return Nat::Small(0);
+        }
+        if let Nat::Small(a) = self {
+            if k < 64 && (*a >> (63 - k)) >> 1 == 0 {
+                return Nat::Small(*a << k);
+            }
+        }
+        let a = limbs(self);
+        let (w, b) = ((k / 32) as usize, (k % 32) as u32);
+        let mut out: Vec<u32> = Vec::with_capacity(w + a.len() + 1);
+        while out.len() < w {
+            out.push(0);
+        }
+        let mut carry: u32 = 0;
+        for x in &a {
+            out.push(if b == 0 { *x } else { (*x << b) | carry });
+            carry = if b == 0 { 0 } else { *x >> (32 - b) };
+        }
+        if carry != 0 {
+            out.push(carry);
+        }
+        from_limbs(out)
+    }
+
+    pub fn shr(&self, o: &Nat) -> Nat {
+        let k = match o.small() {
+            Some(k) => k,
+            None => return Nat::Small(0), // shifting by more than 2^64 bits clears any representable number
+        };
+        if let Nat::Small(a) = self {
+            return Nat::Small(if k >= 64 { 0 } else { *a >> k });
+        }
+        let a = limbs(self);
+        let (w, b) = ((k / 32) as usize, (k % 32) as u32);
+        if w >= a.len() {
+            return Nat::Small(0);
+        }
+        let mut out = Vec::with_capacity(a.len() - w);
+        let mut i = w;
+        while i < a.len() {
+            let lo = a[i] >> b;
+            let hi = if b == 0 || i + 1 >= a.len() { 0 } else { a[i + 1] << (32 - b) };
+            out.push(lo | hi);
+            i += 1;
+        }
+        from_limbs(out)
+    }
+
+    pub fn pow(&self, mut e: u64) -> Nat {
+        let mut base = self.clone();
+        let mut r = Nat::Small(1);
+        while e > 0 {
+            if e & 1 == 1 {
+                r = r.mul(&base);
+            }
+            e >>= 1;
+            if e > 0 {
+                base = base.mul(&base);
+            }
+        }
+        r
+    }
+
+    pub fn gcd(&self, o: &Nat) -> Nat {
+        let (mut a, mut b) = (self.clone(), o.clone());
+        while !b.is_zero() {
+            let r = a.rem(&b);
+            a = b;
+            b = r;
+        }
+        a
+    }
+
     pub fn from_decimal(s: &str) -> Nat {
         let mut n = Nat::Small(0);
         let ten = Nat::Small(10);

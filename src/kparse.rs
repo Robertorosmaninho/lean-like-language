@@ -349,7 +349,7 @@ impl<'a> P<'a> {
             // checking them, so here we only read the types under a placeholder name.
             let ity = wrap_pis(&ptys, &body);
             let mut ctors: Vec<(String, E)> = Vec::new();
-            let placeholder = self.env.reserve(name.as_str(), lps.clone(), ity.clone());
+            let placeholder = self.env.reserve(name.as_str(), lps.clone(), ity.clone())?;
             while self.is_sym("|") {
                 self.bump();
                 let cname = self.ident()?;
@@ -358,7 +358,7 @@ impl<'a> P<'a> {
                 ctors.push((cname, wrap_pis(&ptys, &cty)));
             }
             self.locals.truncate(self.locals.len() - np);
-            self.env.unreserve(placeholder);
+            self.env.truncate(placeholder as usize);
             return self.env.add_inductive(name.as_str(), lps, np, ity, ctors, true);
         }
         self.expect_sym(":")?;
@@ -394,14 +394,14 @@ fn wrap_pis(tys: &[E], body: &E) -> E {
 
 // Shifts the loose variables of `e` by `by` (the type of a group `(x y : A)` as seen by y).
 fn lift(e: &E, by: u32) -> E {
-    if by == 0 || e.lbr == 0 {
+    if by == 0 || e.lbr() == 0 {
         return e.clone();
     }
     lift_core(e, 0, by)
 }
 
 fn lift_core(e: &E, off: u32, by: u32) -> E {
-    if e.lbr <= off {
+    if e.lbr() <= off {
         return e.clone();
     }
     match &e.k {
@@ -409,7 +409,10 @@ fn lift_core(e: &E, off: u32, by: u32) -> E {
         K::App(f, a) => mk_app(lift_core(f, off, by), lift_core(a, off, by)),
         K::Lam(t, b) => mk_lam(lift_core(t, off, by), lift_core(b, off + 1, by)),
         K::Pi(t, b) => mk_pi(lift_core(t, off, by), lift_core(b, off + 1, by)),
-        K::Let(t, v, b) => mk_let(lift_core(t, off, by), lift_core(v, off, by), lift_core(b, off + 1, by)),
+        K::Let(lx) => {
+            let (t, v, b) = (&lx.0, &lx.1, &lx.2);
+            mk_let(lift_core(t, off, by), lift_core(v, off, by), lift_core(b, off + 1, by))
+        }
         K::Proj(st, i, x) => mk_proj(*st, *i, lift_core(x, off, by)),
         _ => e.clone(),
     }

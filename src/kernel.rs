@@ -296,6 +296,10 @@ pub fn level_eq(a: &Level, b: &Level) -> bool {
     lcompare(a, b, 0)
 }
 
+pub fn level_geq(a: &Level, b: &Level) -> bool {
+    lcompare(a, b, 1)
+}
+
 // Zero under every assignment of the parameters (the Lean kernel's `normalizes_to_zero`; exact, since `imax a b` is
 // zero exactly when `b` is).
 pub fn level_is_zero(l: &Level) -> bool {
@@ -368,24 +372,57 @@ fn mix(h: u64, x: u64) -> u64 {
 
 pub type E = Rc<Expr>;
 
+// 32 bytes, so a node with its reference counts takes 48 (Lean's take 32 to 48): the binder depth and two flags share
+// one word, the hash is 32 bits, and the rare wide cases (`let`, `Sort`) live behind a pointer.
 pub struct Expr {
     pub k: K,
-    pub lbr: u32,    // 1 + the largest loose de Bruijn index
-    pub fv: bool,    // has a free variable (FVar)
-    pub lp: bool,    // has a universe parameter
-    pub hash: u64,
+    meta: u32, // bits 0..30: 1 + the largest loose de Bruijn index; bit 30: has a free variable; bit 31: has a universe parameter
+    h: u32,
+}
+
+const LBR_MAX: u32 = (1 << 30) - 1;
+
+impl Expr {
+    #[inline]
+    pub fn lbr(&self) -> u32 {
+        self.meta & LBR_MAX
+    }
+    #[inline]
+    pub fn fv(&self) -> bool {
+        self.meta & (1 << 30) != 0
+    }
+    #[inline]
+    pub fn lp(&self) -> bool {
+        self.meta & (1 << 31) != 0
+    }
+    // Spread over 64 bits: hash tables take their bucket and their tag from different ends.
+    #[inline]
+    pub fn hash(&self) -> u64 {
+        (self.h as u64).wrapping_mul(0x9E37_79B9_7F4A_7C15)
+    }
+}
+
+fn node(k: K, lbr: u32, fv: bool, lp: bool, h: u64) -> E {
+    if lbr > LBR_MAX {
+        // more than a billion nested binders: refuse rather than wrap around
+        eprintln!("error: term nested too deeply");
+        std::process::exit(1);
+    }
+    let meta = lbr | (if fv { 1 << 30 } else { 0 }) | (if lp { 1 << 31 } else { 0 });
+    Rc::new(Expr { k, meta, h: (h ^ (h >> 32)) as u32 })
 }
 
 pub enum K {
     BVar(u32),
     FVar(u32),
-    Sort(Level),
+    Sort(Rc<Level>),
     Const(u32, Rc<Vec<Level>>),
     App(E, E),
     Lam(E, E),
     Pi(E, E),
-    Let(E, E, E),
+    Let(Box<(E, E, E)>), // type, value, body
     Lit(Nat),
+    Str(Rc<String>),   // string literal: `String.ofList [Char.ofNat c, ...]` when it has to be taken apart
     Proj(u32, u32, E), // field i of a structure (single-constructor inductive, no indices)
 }
 
@@ -394,17 +431,17 @@ fn level_has_param(l: &Level) -> bool {
 }
 
 pub fn mk_bvar(i: u32) -> E {
-    Rc::new(Expr { k: K::BVar(i), lbr: i + 1, fv: false, lp: false, hash: mix(23, i as u64) })
+    node(K::BVar(i), i + 1, false, false, mix(23, i as u64))
 }
 
 pub fn mk_fvar(i: u32) -> E {
-    Rc::new(Expr { k: K::FVar(i), lbr: 0, fv: true, lp: false, hash: mix(29, i as u64) })
+    node(K::FVar(i), 0, true, false, mix(29, i as u64))
 }
 
 pub fn mk_sort(l: Level) -> E {
     let h = mix(31, lhash(&l));
     let lp = level_has_param(&l);
-    Rc::new(Expr { k: K::Sort(l), lbr: 0, fv: false, lp, hash: h })
+    node(K::Sort(Rc::new(l)), 0, false, lp, h)
 }
 
 pub fn mk_const(c: u32, ls: Rc<Vec<Level>>) -> E {
@@ -416,7 +453,7 @@ pub fn mk_const(c: u32, ls: Rc<Vec<Level>>) -> E {
             lp = true;
         }
     }
-    Rc::new(Expr { k: K::Const(c, ls), lbr: 0, fv: false, lp, hash: h })
+    node(K::Const(c, ls), 0, false, lp, h)
 }
 
 pub fn mk_const0(c: u32) -> E {
@@ -440,35 +477,35 @@ fn under(b: u32) -> u32 {
 }
 
 pub fn mk_app(f: E, a: E) -> E {
-    let lbr = umax(f.lbr, a.lbr);
-    let fv = f.fv || a.fv;
-    let lp = f.lp || a.lp;
-    let h = mix(mix(41, f.hash), a.hash);
-    Rc::new(Expr { k: K::App(f, a), lbr, fv, lp, hash: h })
+    let lbr = umax(f.lbr(), a.lbr());
+    let fv = f.fv() || a.fv();
+    let lp = f.lp() || a.lp();
+    let h = mix(mix(41, f.hash()), a.hash());
+    node(K::App(f, a), lbr, fv, lp, h)
 }
 
 pub fn mk_lam(t: E, b: E) -> E {
-    let lbr = umax(t.lbr, under(b.lbr));
-    let fv = t.fv || b.fv;
-    let lp = t.lp || b.lp;
-    let h = mix(mix(43, t.hash), b.hash);
-    Rc::new(Expr { k: K::Lam(t, b), lbr, fv, lp, hash: h })
+    let lbr = umax(t.lbr(), under(b.lbr()));
+    let fv = t.fv() || b.fv();
+    let lp = t.lp() || b.lp();
+    let h = mix(mix(43, t.hash()), b.hash());
+    node(K::Lam(t, b), lbr, fv, lp, h)
 }
 
 pub fn mk_pi(t: E, b: E) -> E {
-    let lbr = umax(t.lbr, under(b.lbr));
-    let fv = t.fv || b.fv;
-    let lp = t.lp || b.lp;
-    let h = mix(mix(47, t.hash), b.hash);
-    Rc::new(Expr { k: K::Pi(t, b), lbr, fv, lp, hash: h })
+    let lbr = umax(t.lbr(), under(b.lbr()));
+    let fv = t.fv() || b.fv();
+    let lp = t.lp() || b.lp();
+    let h = mix(mix(47, t.hash()), b.hash());
+    node(K::Pi(t, b), lbr, fv, lp, h)
 }
 
 pub fn mk_let(t: E, v: E, b: E) -> E {
-    let lbr = umax(umax(t.lbr, v.lbr), under(b.lbr));
-    let fv = t.fv || v.fv || b.fv;
-    let lp = t.lp || v.lp || b.lp;
-    let h = mix(mix(mix(53, t.hash), v.hash), b.hash);
-    Rc::new(Expr { k: K::Let(t, v, b), lbr, fv, lp, hash: h })
+    let lbr = umax(umax(t.lbr(), v.lbr()), under(b.lbr()));
+    let fv = t.fv() || v.fv() || b.fv();
+    let lp = t.lp() || v.lp() || b.lp();
+    let h = mix(mix(mix(53, t.hash()), v.hash()), b.hash());
+    node(K::Let(Box::new((t, v, b))), lbr, fv, lp, h)
 }
 
 pub fn mk_lit(n: Nat) -> E {
@@ -476,13 +513,21 @@ pub fn mk_lit(n: Nat) -> E {
         Nat::Small(x) => mix(59, *x),
         Nat::Big(v) => mix(61, v.len() as u64),
     };
-    Rc::new(Expr { k: K::Lit(n), lbr: 0, fv: false, lp: false, hash: h })
+    node(K::Lit(n), 0, false, false, h)
+}
+
+pub fn mk_str(s: Rc<String>) -> E {
+    let mut h: u64 = 71;
+    for b in s.bytes() {
+        h = mix(h, b as u64);
+    }
+    node(K::Str(s), 0, false, false, h)
 }
 
 pub fn mk_proj(s: u32, i: u32, e: E) -> E {
-    let h = mix(mix(mix(67, s as u64), i as u64), e.hash);
-    let (lbr, fv, lp) = (e.lbr, e.fv, e.lp);
-    Rc::new(Expr { k: K::Proj(s, i, e), lbr, fv, lp, hash: h })
+    let h = mix(mix(mix(67, s as u64), i as u64), e.hash());
+    let (lbr, fv, lp) = (e.lbr(), e.fv(), e.lp());
+    node(K::Proj(s, i, e), lbr, fv, lp, h)
 }
 
 pub fn mk_app_n(f: &E, args: &[E]) -> E {
@@ -532,7 +577,7 @@ pub fn expr_eq(a: &E, b: &E) -> bool {
     if Rc::ptr_eq(a, b) {
         return true;
     }
-    if a.hash != b.hash {
+    if a.hash() != b.hash() {
         return false;
     }
     match (&a.k, &b.k) {
@@ -555,86 +600,144 @@ pub fn expr_eq(a: &E, b: &E) -> bool {
         (K::App(f, x), K::App(g, y)) => expr_eq(f, g) && expr_eq(x, y),
         (K::Lam(t, x), K::Lam(u, y)) => expr_eq(t, u) && expr_eq(x, y),
         (K::Pi(t, x), K::Pi(u, y)) => expr_eq(t, u) && expr_eq(x, y),
-        (K::Let(t, v, x), K::Let(u, w, y)) => expr_eq(t, u) && expr_eq(v, w) && expr_eq(x, y),
+        (K::Let(p), K::Let(q)) => expr_eq(&p.0, &q.0) && expr_eq(&p.1, &q.1) && expr_eq(&p.2, &q.2),
         (K::Lit(x), K::Lit(y)) => x.eq(y),
+        (K::Str(x), K::Str(y)) => x == y,
         (K::Proj(s, i, x), K::Proj(t, j, y)) => s == t && i == j && expr_eq(x, y),
         _ => false,
     }
 }
 
+// Substitutions keep sharing: a node with more than one reference is rewritten once per binder depth (like the
+// Lean kernel's `replace_rec_fn` cache). Without this, terms that are small as graphs but huge as trees (proofs
+// produced by tactics) blow up.
+type SCache = HashMap<(usize, u32), E>;
+
+fn shared(e: &E) -> bool {
+    Rc::strong_count(e) > 1 && matches!(e.k, K::App(_, _) | K::Lam(_, _) | K::Pi(_, _) | K::Let(_) | K::Proj(_, _, _))
+}
+
 // Replaces bound variables 0..n-1 (above `off`) with vals; vals[n-1] is the one with index 0. vals are closed.
-fn inst_core(e: &E, off: u32, vals: &[E]) -> E {
-    if e.lbr <= off {
+fn inst_core(e: &E, off: u32, vals: &[E], cache: &mut SCache) -> E {
+    if e.lbr() <= off {
         return e.clone();
     }
     let n = vals.len() as u32;
-    match &e.k {
-        K::BVar(i) => {
-            let i = *i;
-            if i < off {
-                e.clone()
-            } else if i - off < n {
-                vals[(n - 1 - (i - off)) as usize].clone()
-            } else {
-                mk_bvar(i - n)
-            }
-        }
-        K::App(f, a) => mk_app(inst_core(f, off, vals), inst_core(a, off, vals)),
-        K::Lam(t, b) => mk_lam(inst_core(t, off, vals), inst_core(b, off + 1, vals)),
-        K::Pi(t, b) => mk_pi(inst_core(t, off, vals), inst_core(b, off + 1, vals)),
-        K::Let(t, v, b) => mk_let(inst_core(t, off, vals), inst_core(v, off, vals), inst_core(b, off + 1, vals)),
-        K::Proj(s, i, x) => mk_proj(*s, *i, inst_core(x, off, vals)),
-        _ => e.clone(),
+    if let K::BVar(i) = &e.k {
+        let i = *i;
+        return if i < off {
+            e.clone()
+        } else if i - off < n {
+            vals[(n - 1 - (i - off)) as usize].clone()
+        } else {
+            mk_bvar(i - n)
+        };
     }
+    let key = (Rc::as_ptr(e) as usize, off);
+    let sh = shared(e);
+    if sh {
+        if let Some(r) = cache.get(&key) {
+            return r.clone();
+        }
+    }
+    let r = match &e.k {
+        K::App(f, a) => mk_app(inst_core(f, off, vals, cache), inst_core(a, off, vals, cache)),
+        K::Lam(t, b) => mk_lam(inst_core(t, off, vals, cache), inst_core(b, off + 1, vals, cache)),
+        K::Pi(t, b) => mk_pi(inst_core(t, off, vals, cache), inst_core(b, off + 1, vals, cache)),
+        K::Let(lx) => {
+            let (t, v, b) = (&lx.0, &lx.1, &lx.2);
+            mk_let(
+                inst_core(t, off, vals, cache),
+                inst_core(v, off, vals, cache),
+                inst_core(b, off + 1, vals, cache),
+            )
+        }
+        K::Proj(s, i, x) => mk_proj(*s, *i, inst_core(x, off, vals, cache)),
+        _ => e.clone(),
+    };
+    if sh {
+        cache.insert(key, r.clone());
+    }
+    r
 }
 
 pub fn instantiate(e: &E, vals: &[E]) -> E {
-    if vals.is_empty() {
+    if vals.is_empty() || e.lbr() == 0 {
         return e.clone();
     }
-    inst_core(e, 0, vals)
+    let mut cache: SCache = HashMap::new();
+    inst_core(e, 0, vals, &mut cache)
 }
 
 pub fn instantiate1(e: &E, v: &E) -> E {
+    if e.lbr() == 0 {
+        return e.clone();
+    }
     let vals = vec![v.clone()];
-    inst_core(e, 0, &vals)
+    let mut cache: SCache = HashMap::new();
+    inst_core(e, 0, &vals, &mut cache)
 }
 
 // Replaces the FVars fvs[j] with BVar(off + n - 1 - j).
-fn abst_core(e: &E, off: u32, fvs: &[u32]) -> E {
-    if !e.fv {
+fn abst_core(e: &E, off: u32, fvs: &[u32], cache: &mut SCache) -> E {
+    if !e.fv() {
         return e.clone();
     }
-    match &e.k {
-        K::FVar(id) => {
-            let n = fvs.len();
-            let mut j = n;
-            while j > 0 {
-                j -= 1;
-                if fvs[j] == *id {
-                    return mk_bvar(off + (n - 1 - j) as u32);
-                }
+    if let K::FVar(id) = &e.k {
+        let n = fvs.len();
+        let mut j = n;
+        while j > 0 {
+            j -= 1;
+            if fvs[j] == *id {
+                return mk_bvar(off + (n - 1 - j) as u32);
             }
-            e.clone()
         }
-        K::App(f, a) => mk_app(abst_core(f, off, fvs), abst_core(a, off, fvs)),
-        K::Lam(t, b) => mk_lam(abst_core(t, off, fvs), abst_core(b, off + 1, fvs)),
-        K::Pi(t, b) => mk_pi(abst_core(t, off, fvs), abst_core(b, off + 1, fvs)),
-        K::Let(t, v, b) => mk_let(abst_core(t, off, fvs), abst_core(v, off, fvs), abst_core(b, off + 1, fvs)),
-        K::Proj(s, i, x) => mk_proj(*s, *i, abst_core(x, off, fvs)),
-        _ => e.clone(),
+        return e.clone();
     }
+    let key = (Rc::as_ptr(e) as usize, off);
+    let sh = shared(e);
+    if sh {
+        if let Some(r) = cache.get(&key) {
+            return r.clone();
+        }
+    }
+    let r = match &e.k {
+        K::App(f, a) => mk_app(abst_core(f, off, fvs, cache), abst_core(a, off, fvs, cache)),
+        K::Lam(t, b) => mk_lam(abst_core(t, off, fvs, cache), abst_core(b, off + 1, fvs, cache)),
+        K::Pi(t, b) => mk_pi(abst_core(t, off, fvs, cache), abst_core(b, off + 1, fvs, cache)),
+        K::Let(lx) => {
+            let (t, v, b) = (&lx.0, &lx.1, &lx.2);
+            mk_let(abst_core(t, off, fvs, cache), abst_core(v, off, fvs, cache), abst_core(b, off + 1, fvs, cache))
+        }
+        K::Proj(s, i, x) => mk_proj(*s, *i, abst_core(x, off, fvs, cache)),
+        _ => e.clone(),
+    };
+    if sh {
+        cache.insert(key, r.clone());
+    }
+    r
 }
 
 pub fn abstract_fvars(e: &E, fvs: &[u32]) -> E {
-    abst_core(e, 0, fvs)
-}
-
-pub fn inst_lparams(e: &E, s: &[Level]) -> E {
-    if !e.lp || s.is_empty() {
+    if !e.fv() || fvs.is_empty() {
         return e.clone();
     }
-    match &e.k {
+    let mut cache: SCache = HashMap::new();
+    abst_core(e, 0, fvs, &mut cache)
+}
+
+fn inst_lp_core(e: &E, s: &[Level], cache: &mut SCache) -> E {
+    if !e.lp() {
+        return e.clone();
+    }
+    let key = (Rc::as_ptr(e) as usize, 0);
+    let sh = shared(e);
+    if sh {
+        if let Some(r) = cache.get(&key) {
+            return r.clone();
+        }
+    }
+    let r = match &e.k {
         K::Sort(l) => mk_sort(level_inst(l, s)),
         K::Const(c, ls) => {
             let mut v = Vec::with_capacity(ls.len());
@@ -643,41 +746,94 @@ pub fn inst_lparams(e: &E, s: &[Level]) -> E {
             }
             mk_const(*c, Rc::new(v))
         }
-        K::App(f, a) => mk_app(inst_lparams(f, s), inst_lparams(a, s)),
-        K::Lam(t, b) => mk_lam(inst_lparams(t, s), inst_lparams(b, s)),
-        K::Pi(t, b) => mk_pi(inst_lparams(t, s), inst_lparams(b, s)),
-        K::Let(t, v, b) => mk_let(inst_lparams(t, s), inst_lparams(v, s), inst_lparams(b, s)),
-        K::Proj(st, i, x) => mk_proj(*st, *i, inst_lparams(x, s)),
+        K::App(f, a) => mk_app(inst_lp_core(f, s, cache), inst_lp_core(a, s, cache)),
+        K::Lam(t, b) => mk_lam(inst_lp_core(t, s, cache), inst_lp_core(b, s, cache)),
+        K::Pi(t, b) => mk_pi(inst_lp_core(t, s, cache), inst_lp_core(b, s, cache)),
+        K::Let(lx) => {
+            let (t, v, b) = (&lx.0, &lx.1, &lx.2);
+            mk_let(inst_lp_core(t, s, cache), inst_lp_core(v, s, cache), inst_lp_core(b, s, cache))
+        }
+        K::Proj(st, i, x) => mk_proj(*st, *i, inst_lp_core(x, s, cache)),
         _ => e.clone(),
+    };
+    if sh {
+        cache.insert(key, r.clone());
     }
+    r
 }
 
-fn mentions_const(e: &E, c: u32) -> bool {
-    match &e.k {
-        K::Const(x, _) => *x == c,
-        K::App(f, a) => mentions_const(f, c) || mentions_const(a, c),
-        K::Lam(t, b) => mentions_const(t, c) || mentions_const(b, c),
-        K::Pi(t, b) => mentions_const(t, c) || mentions_const(b, c),
-        K::Let(t, v, b) => mentions_const(t, c) || mentions_const(v, c) || mentions_const(b, c),
-        K::Proj(_, _, x) => mentions_const(x, c),
-        _ => false,
+pub fn inst_lparams(e: &E, s: &[Level]) -> E {
+    if !e.lp() || s.is_empty() {
+        return e.clone();
     }
+    let mut cache: SCache = HashMap::new();
+    inst_lp_core(e, s, &mut cache)
 }
 
 // ------------------------------------------------------------------------------------------- environment
 
 pub struct RecRule {
+    pub ctor: u32,
     pub nfields: usize,
-    pub rhs: E, // λ params motive minors fields, ...
+    pub rhs: E, // λ params motives minors fields, ...
 }
 
+pub struct IndVal {
+    pub nparams: usize,
+    pub nindices: usize,
+    pub ctors: Vec<u32>,
+    pub all: Vec<u32>, // the inductives declared together (the mutual block)
+    pub is_rec: bool,
+    pub nnested: usize,
+}
+
+pub struct RecVal {
+    pub ind: u32, // inductive of the major premise
+    pub all: Vec<u32>,
+    pub nparams: usize,
+    pub nindices: usize,
+    pub nmotives: usize,
+    pub nminors: usize,
+    pub rules: Vec<RecRule>,
+    pub k: bool, // K-like reduction (an inductive predicate with one constructor without fields)
+}
+
+impl RecVal {
+    pub fn major_idx(&self) -> usize {
+        self.nparams + self.nmotives + self.nminors + self.nindices
+    }
+}
+
+// Reducibility hints, as one number ordered like the Lean kernel's `compare`: the higher one is unfolded first.
+pub const HINT_OPAQUE: u32 = 0;
+pub const HINT_ABBREV: u32 = u32::MAX;
+
+pub fn hint_regular(height: u32) -> u32 {
+    if height >= u32::MAX - 2 {
+        u32::MAX - 1
+    } else {
+        height + 1
+    }
+}
+
+pub fn hint_is_regular(h: u32) -> bool {
+    h != HINT_OPAQUE && h != HINT_ABBREV
+}
+
+pub const QUOT_TYPE: u8 = 0;
+pub const QUOT_MK: u8 = 1;
+pub const QUOT_LIFT: u8 = 2;
+pub const QUOT_IND: u8 = 3;
+
 pub enum Kind {
-    Axiom,                     // `extern`: constant without a value (IO, String primitives)
-    Defn(E, u32),              // value and height
-    Thm(E),
-    Ind(usize, usize, Vec<u32>), // nparams, nindices, constructors
+    Axiom,         // also `extern` constants (IO, String primitives)
+    Defn(E, u32),  // value and reducibility hint
+    Thm(E),        // never unfolded (as in Lean 4.37: proofs are irrelevant)
+    Opaque(E),     // checked, never unfolded
+    Quot(u8),      // Quot, Quot.mk, Quot.lift, Quot.ind
+    Ind(IndVal),
     Ctor(u32, usize, usize, usize), // inductive, index, nparams, nfields
-    Rec(u32, usize, usize, usize, Vec<RecRule>), // inductive, nparams, nindices, nminors, rules
+    Rec(RecVal),
 }
 
 pub struct Const {
@@ -693,12 +849,40 @@ pub struct Env {
     pub nat: u32,
     pub nat_zero: u32,
     pub nat_succ: u32,
-    pub nat_ops: Vec<(u32, u32)>, // (constant, operation): 0 add 1 sub 2 mul 3 div 4 mod 5 beq 6 ble
+    pub nat_ops: Vec<(u32, u32)>, // (constant, operation), see `Tc::reduce_nat`
     pub bool_true: u32,
     pub bool_false: u32,
+    pub string: u32,
+    pub string_of_list: u32,
+    pub char_: u32,
+    pub char_of_nat: u32,
+    pub list_nil: u32,
+    pub list_cons: u32,
+    pub eq: u32,
+    pub quot_lift: u32,
+    pub quot_ind: u32,
+    pub quot_mk: u32,
+    pub eager_reduce: u32,
 }
 
 pub const NONE: u32 = u32::MAX;
+
+pub const NAT_OPS: [&str; 14] = [
+    "Nat.add",
+    "Nat.sub",
+    "Nat.mul",
+    "Nat.div",
+    "Nat.mod",
+    "Nat.beq",
+    "Nat.ble",
+    "Nat.pow",
+    "Nat.gcd",
+    "Nat.land",
+    "Nat.lor",
+    "Nat.xor",
+    "Nat.shiftLeft",
+    "Nat.shiftRight",
+];
 
 impl Env {
     pub fn new() -> Env {
@@ -711,6 +895,17 @@ impl Env {
             nat_ops: Vec::new(),
             bool_true: NONE,
             bool_false: NONE,
+            string: NONE,
+            string_of_list: NONE,
+            char_: NONE,
+            char_of_nat: NONE,
+            list_nil: NONE,
+            list_cons: NONE,
+            eq: NONE,
+            quot_lift: NONE,
+            quot_ind: NONE,
+            quot_mk: NONE,
+            eager_reduce: NONE,
         }
     }
 
@@ -721,23 +916,34 @@ impl Env {
         }
     }
 
-    // Registers a provisional name so an inductive's constructors can refer to it before it exists.
-    pub fn reserve(&mut self, name: &str, lparams: Vec<String>, ty: E) -> u32 {
+    // Registers a provisional name so that declarations of a block can refer to each other before they are checked;
+    // `set` fills it in.
+    pub fn reserve(&mut self, name: &str, lparams: Vec<String>, ty: E) -> Result<u32, String> {
+        if self.names.contains_key(name) {
+            return Err(format!("`{}` is already declared", name));
+        }
         let id = self.consts.len() as u32;
         self.names.insert(name.to_string(), id);
         self.consts.push(Const { name: name.to_string(), lparams, ty, kind: Kind::Axiom });
-        id
+        Ok(id)
     }
 
-    pub fn unreserve(&mut self, id: u32) {
-        let c = self.consts.pop();
-        if let Some(c) = c {
-            self.names.remove(c.name.as_str());
+    pub fn set(&mut self, id: u32, c: Const) {
+        let name = c.name.clone();
+        self.consts[id as usize] = c;
+        self.register_special(name.as_str(), id);
+    }
+
+    // Removes every constant from `len` on (the provisional ones of a block that failed or was temporary).
+    pub fn truncate(&mut self, len: usize) {
+        while self.consts.len() > len {
+            if let Some(c) = self.consts.pop() {
+                self.names.remove(c.name.as_str());
+            }
         }
-        let _ = id;
     }
 
-    fn push(&mut self, c: Const) -> Result<u32, String> {
+    pub fn push(&mut self, c: Const) -> Result<u32, String> {
         if self.names.contains_key(c.name.as_str()) {
             return Err(format!("`{}` is already declared", c.name));
         }
@@ -750,56 +956,82 @@ impl Env {
     }
 
     fn register_special(&mut self, name: &str, id: u32) {
-        if name == "Nat" {
-            self.nat = id;
-        } else if name == "Nat.zero" {
-            self.nat_zero = id;
-        } else if name == "Nat.succ" {
-            self.nat_succ = id;
-        } else if name == "Bool.true" {
-            self.bool_true = id;
-        } else if name == "Bool.false" {
-            self.bool_false = id;
-        } else if name == "Nat.add" {
-            self.nat_ops.push((id, 0));
-        } else if name == "Nat.sub" {
-            self.nat_ops.push((id, 1));
-        } else if name == "Nat.mul" {
-            self.nat_ops.push((id, 2));
-        } else if name == "Nat.div" {
-            self.nat_ops.push((id, 3));
-        } else if name == "Nat.mod" {
-            self.nat_ops.push((id, 4));
-        } else if name == "Nat.beq" {
-            self.nat_ops.push((id, 5));
-        } else if name == "Nat.ble" {
-            self.nat_ops.push((id, 6));
+        let mut op = 0;
+        while op < NAT_OPS.len() {
+            if name == NAT_OPS[op] {
+                self.nat_ops.push((id, op as u32));
+                return;
+            }
+            op += 1;
+        }
+        match name {
+            "Nat" => self.nat = id,
+            "Nat.zero" => self.nat_zero = id,
+            "Nat.succ" => self.nat_succ = id,
+            "Bool.true" => self.bool_true = id,
+            "Bool.false" => self.bool_false = id,
+            "String" => self.string = id,
+            "String.ofList" => self.string_of_list = id,
+            "Char" => self.char_ = id,
+            "Char.ofNat" => self.char_of_nat = id,
+            "List.nil" => self.list_nil = id,
+            "List.cons" => self.list_cons = id,
+            "Eq" => self.eq = id,
+            "Quot.lift" => self.quot_lift = id,
+            "Quot.ind" => self.quot_ind = id,
+            "Quot.mk" => self.quot_mk = id,
+            "eagerReduce" => self.eager_reduce = id,
+            _ => {}
         }
     }
 
-    fn height_of(&self, e: &E) -> u32 {
+    pub fn height_of(&self, e: &E) -> u32 {
         match &e.k {
             K::Const(c, _) => match &self.consts[*c as usize].kind {
-                Kind::Defn(_, h) => *h,
+                Kind::Defn(_, h) if hint_is_regular(*h) => *h,
                 _ => 0,
             },
             K::App(f, a) => umax(self.height_of(f), self.height_of(a)),
             K::Lam(t, b) => umax(self.height_of(t), self.height_of(b)),
             K::Pi(t, b) => umax(self.height_of(t), self.height_of(b)),
-            K::Let(t, v, b) => umax(umax(self.height_of(t), self.height_of(v)), self.height_of(b)),
+            K::Let(lx) => {
+                let (t, v, b) = (&lx.0, &lx.1, &lx.2);
+                umax(umax(self.height_of(t), self.height_of(v)), self.height_of(b))
+            }
             K::Proj(_, _, x) => self.height_of(x),
             _ => 0,
         }
     }
 
+    // The header every declaration shares: distinct universe names and a type that is a type.
+    fn check_header(&self, name: &str, lparams: &[String], ty: &E) -> Result<(), String> {
+        let mut i = 0;
+        while i < lparams.len() {
+            let mut j = i + 1;
+            while j < lparams.len() {
+                if lparams[i] == lparams[j] {
+                    return Err(format!("`{}`: duplicate universe parameter `{}`", name, lparams[i]));
+                }
+                j += 1;
+            }
+            i += 1;
+        }
+        if ty.lbr() != 0 || ty.fv() {
+            return Err(format!("`{}`: the type has free variables", name));
+        }
+        let mut tc = Tc::new(self, lparams.len() as u32);
+        tc.ensure_type(ty)?;
+        Ok(())
+    }
+
     pub fn add_axiom(&mut self, name: &str, lparams: Vec<String>, ty: E, check: bool) -> Result<u32, String> {
         if check {
-            let mut tc = Tc::new(self, lparams.len() as u32);
-            tc.ensure_type(&ty)?;
+            self.check_header(name, &lparams, &ty)?;
         }
         self.push(Const { name: name.to_string(), lparams, ty, kind: Kind::Axiom })
     }
 
+    // `def` (with the height computed here), `theorem` and `opaque` from core syntax and the elaborator.
     pub fn add_defn(
         &mut self,
         name: &str,
@@ -809,11 +1041,32 @@ impl Env {
         is_thm: bool,
         check: bool,
     ) -> Result<u32, String> {
+        let kind = if is_thm {
+            Kind::Thm(val)
+        } else {
+            let h = hint_regular(self.height_of(&val));
+            Kind::Defn(val, h)
+        };
+        self.add_value(name, lparams, ty, kind, check)
+    }
+
+    // Checks a declaration with a value (definition, theorem or opaque) and adds it. The value is checked without the
+    // constant itself in the environment, so it cannot refer to itself.
+    pub fn add_value(&mut self, name: &str, lparams: Vec<String>, ty: E, kind: Kind, check: bool) -> Result<u32, String> {
         if check {
+            self.check_header(name, &lparams, &ty)?;
+            let val = match &kind {
+                Kind::Defn(v, _) | Kind::Thm(v) | Kind::Opaque(v) => v.clone(),
+                _ => return Err(format!("`{}` has no value", name)),
+            };
+            if val.lbr() != 0 || val.fv() {
+                return Err(format!("`{}`: the value has free variables", name));
+            }
             let mut tc = Tc::new(self, lparams.len() as u32);
-            let s = tc.ensure_type(&ty)?;
-            if is_thm && !level_is_zero(&s) {
-                return Err(format!("the type of theorem `{}` is not a proposition", name));
+            if let Kind::Thm(_) = &kind {
+                if !tc.is_prop(&ty)? {
+                    return Err(format!("the type of theorem `{}` is not a proposition", name));
+                }
             }
             let vt = tc.infer(&val, false)?;
             if !tc.is_def_eq(&vt, &ty) {
@@ -825,17 +1078,93 @@ impl Env {
                 ));
             }
         }
-        let kind = if is_thm {
-            Kind::Thm(val)
-        } else {
-            let h = self.height_of(&val) + 1;
-            Kind::Defn(val, h)
-        };
         self.push(Const { name: name.to_string(), lparams, ty, kind })
     }
 
-    // An inductive type (not mutual, not nested). `ty` = Π params, Π indices, Sort l; each constructor has type
-    // Π params, Π fields, I params indices. Generates I, the constructors, I.rec and I.casesOn.
+    // The quotient package (Quot, Quot.mk, Quot.lift, Quot.ind), with the types the Lean kernel builds itself. It
+    // needs `Eq` with the expected shape, since `Quot.lift`'s type mentions it.
+    pub fn add_quot(&mut self) -> Result<(), String> {
+        if self.find("Quot").is_some() {
+            return Ok(());
+        }
+        let eq = match self.find("Eq") {
+            Some(e) => e,
+            None => return Err("the quotient needs `Eq`".to_string()),
+        };
+        let u = Level::Param(0);
+        let v = Level::Param(1);
+        let sort_u = mk_sort(u.clone());
+        let prop = mk_sort(Level::Zero);
+        {
+            // Eq.{u} : {α : Sort u} → α → α → Prop, with Eq.refl.{u} : {α : Sort u} → (a : α) → Eq a a
+            let c = &self.consts[eq as usize];
+            let want = mk_pi(sort_u.clone(), mk_pi(mk_bvar(0), mk_pi(mk_bvar(1), prop.clone())));
+            let ok_ty = c.lparams.len() == 1 && expr_eq(&c.ty, &want);
+            let refl = match &c.kind {
+                Kind::Ind(iv) if iv.ctors.len() == 1 => iv.ctors[0],
+                _ => return Err("`Eq` is not the expected inductive".to_string()),
+            };
+            let eq_u = mk_const(eq, Rc::new(vec![u.clone()]));
+            let want_refl = mk_pi(sort_u.clone(), mk_pi(mk_bvar(0), mk_app_n(&eq_u, &[mk_bvar(1), mk_bvar(0), mk_bvar(0)])));
+            if !ok_ty || !expr_eq(&self.consts[refl as usize].ty, &want_refl) {
+                return Err("`Eq` does not have the expected type".to_string());
+            }
+        }
+        let us = vec!["u".to_string()];
+        let uv = vec!["u".to_string(), "v".to_string()];
+        let lu = Rc::new(vec![u.clone()]);
+        // r : α → α → Prop, under α at index 0
+        let rel = |a: u32| mk_pi(mk_bvar(a), mk_pi(mk_bvar(a + 1), prop.clone()));
+        let quot_id = self.consts.len() as u32;
+        // Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort u
+        let quot_ty = mk_pi(sort_u.clone(), mk_pi(rel(0), sort_u.clone()));
+        self.push(Const { name: "Quot".to_string(), lparams: us.clone(), ty: quot_ty, kind: Kind::Quot(QUOT_TYPE) })?;
+        let quot = |a: u32, r: u32| mk_app_n(&mk_const(quot_id, lu.clone()), &[mk_bvar(a), mk_bvar(r)]);
+        // Quot.mk.{u} : {α : Sort u} → (r : α → α → Prop) → α → Quot r
+        let mk_ty = mk_pi(sort_u.clone(), mk_pi(rel(0), mk_pi(mk_bvar(1), quot(2, 1))));
+        let mk_id = self.push(Const { name: "Quot.mk".to_string(), lparams: us.clone(), ty: mk_ty, kind: Kind::Quot(QUOT_MK) })?;
+        // Quot.lift.{u,v} : {α : Sort u} → {r} → {β : Sort v} → (f : α → β) → (∀ a b, r a b → f a = f b) → Quot r → β
+        let eq_v = mk_const(eq, Rc::new(vec![v.clone()]));
+        // under α r β f a b (indices: b0 a1 f2 β3 r4 α5), r a b → f a = f b
+        let sanity = mk_pi(
+            mk_bvar(3),
+            mk_pi(
+                mk_bvar(4),
+                mk_pi(
+                    mk_app_n(&mk_bvar(4), &[mk_bvar(1), mk_bvar(0)]),
+                    mk_app_n(&eq_v, &[mk_bvar(4), mk_app(mk_bvar(3), mk_bvar(2)), mk_app(mk_bvar(3), mk_bvar(1))]),
+                ),
+            ),
+        );
+        let lift_ty = mk_pi(
+            sort_u.clone(),
+            mk_pi(
+                rel(0),
+                mk_pi(
+                    mk_sort(v.clone()),
+                    mk_pi(mk_pi(mk_bvar(2), mk_bvar(1)), mk_pi(sanity, mk_pi(quot(4, 3), mk_bvar(3)))),
+                ),
+            ),
+        );
+        self.push(Const { name: "Quot.lift".to_string(), lparams: uv, ty: lift_ty, kind: Kind::Quot(QUOT_LIFT) })?;
+        // Quot.ind.{u} : {α : Sort u} → {r} → {β : Quot r → Prop} → (∀ a, β (Quot.mk r a)) → ∀ q, β q
+        let mk_a = mk_app_n(&mk_const(mk_id, lu.clone()), &[mk_bvar(3), mk_bvar(2), mk_bvar(0)]);
+        let ind_ty = mk_pi(
+            sort_u.clone(),
+            mk_pi(
+                rel(0),
+                mk_pi(
+                    mk_pi(quot(1, 0), prop.clone()),
+                    mk_pi(mk_pi(mk_bvar(2), mk_app(mk_bvar(1), mk_a)), mk_pi(quot(3, 2), mk_app(mk_bvar(2), mk_bvar(0)))),
+                ),
+            ),
+        );
+        self.push(Const { name: "Quot.ind".to_string(), lparams: us, ty: ind_ty, kind: Kind::Quot(QUOT_IND) })?;
+        Ok(())
+    }
+
+    // An inductive type from core syntax (not mutual, not nested): I, its constructors, I.rec (generated by the general
+    // procedure in inductive.rs) and I.casesOn.
     pub fn add_inductive(
         &mut self,
         name: &str,
@@ -845,488 +1174,88 @@ impl Env {
         ctors: Vec<(String, E)>,
         check: bool,
     ) -> Result<(), String> {
-        let nl = lparams.len() as u32;
-        let ind_id = self.consts.len() as u32;
-        let first_ctor = ind_id + 1;
-        let rec_id = first_ctor + ctors.len() as u32;
-        // Pre-registers the inductive so the constructor types can be checked.
-        let ctor_ids: Vec<u32> = {
-            let mut v = Vec::new();
+        let _ = check; // inductive types are always checked
+        let base = self.consts.len();
+        let ind_id = base as u32;
+        if ind_id != self.reserve(name, lparams.clone(), ty.clone())? {
+            return Err("internal error: reservation out of order".to_string());
+        }
+        let mut cnames = Vec::new();
+        for (cname, _) in &ctors {
+            cnames.push(format!("{}.{}", name, cname));
+        }
+        let r = self.reserve_ctors_and_rec(&cnames, name).and_then(|_| {
+            let mut ctys = Vec::new();
+            for (_, cty) in &ctors {
+                ctys.push(cty.clone());
+            }
+            self.add_inductive_block(base, lparams.clone(), nparams, vec![ty.clone()], vec![ctys])
+        });
+        if let Err(e) = r {
+            self.truncate(base);
+            return Err(e);
+        }
+        let rec_id = ind_id + 1 + ctors.len() as u32;
+        let rec_lparams = self.consts[rec_id as usize].lparams.clone();
+        let rec_ty = self.consts[rec_id as usize].ty.clone();
+        let mut infos: Vec<(usize, usize)> = Vec::new();
+        if let Kind::Rec(rv) = &self.consts[rec_id as usize].kind {
+            for rule in &rv.rules {
+                infos.push((rule.nfields, 0));
+            }
+        }
+        // the number of induction hypotheses of each minor premise, from its type
+        {
+            let mut cur = rec_ty.clone();
             let mut i = 0;
-            while i < ctors.len() {
-                v.push(first_ctor + i as u32);
+            while i < nparams + 1 {
+                cur = match &cur.k {
+                    K::Pi(_, b) => b.clone(),
+                    _ => return Err("malformed recursor".to_string()),
+                };
                 i += 1;
             }
-            v
-        };
-        if check {
-            let mut tc = Tc::new(self, nl);
-            tc.ensure_type(&ty)?;
-        }
-        let nindices;
-        {
-            // count indices and find the universe
-            let mut cur = ty.clone();
-            let mut n = 0;
-            loop {
-                let next = match &cur.k {
-                    K::Pi(_, b) => b.clone(),
-                    _ => break,
+            let mut m = 0;
+            while m < infos.len() {
+                let (d, b) = match &cur.k {
+                    K::Pi(d, b) => (d.clone(), b.clone()),
+                    _ => return Err("malformed recursor".to_string()),
                 };
-                cur = next;
-                n += 1;
+                let mut n = 0;
+                let mut t = d;
+                loop {
+                    t = match &t.k {
+                        K::Pi(_, b2) => b2.clone(),
+                        _ => break,
+                    };
+                    n += 1;
+                }
+                infos[m].1 = n - infos[m].0;
+                cur = b;
+                m += 1;
             }
-            if n < nparams {
-                return Err(format!("`{}` has fewer binders than parameters", name));
-            }
-            nindices = n - nparams;
         }
-        self.push(Const {
-            name: name.to_string(),
-            lparams: lparams.clone(),
-            ty: ty.clone(),
-            kind: Kind::Ind(nparams, nindices, ctor_ids.clone()),
-        })?;
-        // constructors (checked with the inductive already in the environment)
-        let mut infos: Vec<(usize, Vec<bool>)> = Vec::new(); // nfields, recursive?
-        let mut idx = 0;
-        for (cname, cty) in &ctors {
-            if check {
-                let mut tc = Tc::new(self, nl);
-                tc.ensure_type(cty)?;
-            }
-            let info = self.ctor_shape(name, ind_id, nparams, cty, check, &ty)?;
-            infos.push(info);
-            let full = format!("{}.{}", name, cname);
-            let nf = infos[idx].0;
-            self.push(Const {
-                name: full,
-                lparams: lparams.clone(),
-                ty: cty.clone(),
-                kind: Kind::Ctor(ind_id, idx, nparams, nf),
-            })?;
-            idx += 1;
-        }
-        // recursor
-        let (rec_lparams, rec_ty, rules, elim_large) =
-            self.build_rec(name, &lparams, ind_id, nparams, nindices, &ty, &ctors, &infos, rec_id)?;
-        let nminors = ctors.len();
-        self.push(Const {
-            name: format!("{}.rec", name),
-            lparams: rec_lparams.clone(),
-            ty: rec_ty.clone(),
-            kind: Kind::Rec(ind_id, nparams, nindices, nminors, rules),
-        })?;
-        // casesOn: motive, indices, major, minors without induction hypotheses
-        let (cty, cval) = self.build_cases_on(ind_id, rec_id, nparams, nindices, &infos, &rec_ty, elim_large);
-        self.add_defn(&format!("{}.casesOn", name), rec_lparams, cty, cval, false, check)?;
+        let nindices = match &self.consts[ind_id as usize].kind {
+            Kind::Ind(iv) => iv.nindices,
+            _ => 0,
+        };
+        let (cty, cval) = self.build_cases_on(rec_id, nparams, nindices, &infos, &rec_ty);
+        self.add_defn(&format!("{}.casesOn", name), rec_lparams, cty, cval, false, true)?;
         Ok(())
     }
 
-    // Opens the binders of a constructor type and returns (number of fields, which ones are recursive).
-    fn ctor_shape(
-        &self,
-        name: &str,
-        ind: u32,
-        nparams: usize,
-        cty: &E,
-        check: bool,
-        ind_ty: &E,
-    ) -> Result<(usize, Vec<bool>), String> {
-        let mut tc = Tc::new(self, 0);
-        let mut fvs: Vec<u32> = Vec::new();
-        let mut cur = cty.clone();
-        let mut ind_cur = ind_ty.clone();
-        let mut i = 0;
-        let mut recs: Vec<bool> = Vec::new();
-        loop {
-            let (d, b) = match &cur.k {
-                K::Pi(d, b) => (d.clone(), b.clone()),
-                _ => break,
-            };
-            let d = instantiate(&d, &tc.fvar_exprs(&fvs));
-            if i < nparams {
-                if check {
-                    let pd = match &ind_cur.k {
-                        K::Pi(pd, pb) => {
-                            let r = instantiate(pd, &tc.fvar_exprs(&fvs));
-                            ind_cur = pb.clone();
-                            r
-                        }
-                        _ => return Err(format!("inconsistent parameters in `{}`", name)),
-                    };
-                    if !expr_eq(&pd, &d) {
-                        return Err(format!("the parameters of a constructor of `{}` do not match", name));
-                    }
-                }
-            } else {
-                // field: recursive if it is I ...; otherwise it must not mention I (strict positivity)
-                let is_rec = head_const(&d) == Some(ind);
-                if !is_rec && mentions_const(&d, ind) {
-                    return Err(format!("`{}` occurs non-positively in a constructor", name));
-                }
-                recs.push(is_rec);
-            }
-            let fv = tc.new_fvar(d);
-            fvs.push(fv);
-            cur = b;
-            i += 1;
+    // Reserves the constructors (in order) and the recursor of a one-type block whose type was just reserved.
+    fn reserve_ctors_and_rec(&mut self, cnames: &[String], name: &str) -> Result<(), String> {
+        let placeholder = mk_sort(Level::Zero);
+        for c in cnames {
+            self.reserve(c.as_str(), Vec::new(), placeholder.clone())?;
         }
-        if i < nparams {
-            return Err(format!("constructor of `{}` has too few parameters", name));
-        }
-        let res = instantiate(&cur, &tc.fvar_exprs(&fvs));
-        if head_const(&res) != Some(ind) {
-            return Err(format!("a constructor of `{}` does not return `{}`", name, name));
-        }
-        if check {
-            let (_, args) = spine(&res);
-            let mut j = 0;
-            while j < nparams {
-                match &args[j].k {
-                    K::FVar(x) if *x == fvs[j] => {}
-                    _ => return Err(format!("a constructor of `{}` changes a parameter", name)),
-                }
-                j += 1;
-            }
-        }
-        Ok((i - nparams, recs))
-    }
-
-    #[allow(clippy::too_many_arguments)]
-    fn build_rec(
-        &self,
-        name: &str,
-        lparams: &[String],
-        ind: u32,
-        nparams: usize,
-        nindices: usize,
-        ind_ty: &E,
-        ctors: &[(String, E)],
-        infos: &[(usize, Vec<bool>)],
-        rec_id: u32,
-    ) -> Result<(Vec<String>, E, Vec<RecRule>, bool), String> {
-        let nl = lparams.len();
-        // universe of the inductive
-        let mut cur = ind_ty.clone();
-        let mut tc = Tc::new(self, nl as u32 + 1);
-        let mut pfv: Vec<u32> = Vec::new();
-        let mut ifv_types: Vec<E> = Vec::new();
-        let mut k = 0;
-        // Inductive's levels inside the recursor: Param(i) becomes Param(i+1) if there is a motive level.
-        let shift: Vec<Level> = {
-            let mut v = Vec::new();
-            let mut i = 0;
-            while i < nl {
-                v.push(Level::Param(i as u32 + 1));
-                i += 1;
-            }
-            v
-        };
-        let ind_sort;
-        loop {
-            match &cur.k {
-                K::Pi(d, b) => {
-                    let d = instantiate(d, &tc.fvar_exprs(&pfv));
-                    if k < nparams {
-                        let f = tc.new_fvar(inst_lparams(&d, &shift));
-                        pfv.push(f);
-                    } else {
-                        ifv_types.push(d);
-                    }
-                    let b = b.clone();
-                    cur = b;
-                    k += 1;
-                    if k == nparams {
-                        // the indices are opened later, by the motive
-                    }
-                }
-                K::Sort(l) => {
-                    ind_sort = l.clone();
-                    break;
-                }
-                _ => return Err(format!("the type of `{}` does not end in Sort", name)),
-            }
-        }
-        // Large elimination?
-        let mut elim_large = level_never_zero(&ind_sort);
-        if !elim_large {
-            if ctors.is_empty() {
-                elim_large = true;
-            } else if ctors.len() == 1 {
-                elim_large = self.prop_ctor_allows_large(&ctors[0].1, nparams);
-            }
-        }
-        let (rec_lparams, elim_level, ind_levels) = if elim_large {
-            let mut names = vec!["u_motive".to_string()];
-            for n in lparams {
-                names.push(n.clone());
-            }
-            (names, Level::Param(0), shift.clone())
-        } else {
-            let mut v = Vec::new();
-            let mut i = 0;
-            while i < nl {
-                v.push(Level::Param(i as u32));
-                i += 1;
-            }
-            (lparams.to_vec(), Level::Zero, v)
-        };
-        if !elim_large {
-            // no motive level: rebuild the parameters without shifting
-            tc = Tc::new(self, nl as u32);
-            pfv.clear();
-            let mut cur2 = ind_ty.clone();
-            let mut j = 0;
-            while j < nparams {
-                let (d, b) = match &cur2.k {
-                    K::Pi(d, b) => (d.clone(), b.clone()),
-                    _ => break,
-                };
-                let d = instantiate(&d, &tc.fvar_exprs(&pfv));
-                let f = tc.new_fvar(d);
-                pfv.push(f);
-                cur2 = b;
-                j += 1;
-            }
-        }
-        let ind_c = mk_const(ind, Rc::new(ind_levels.clone()));
-        let params_e = tc.fvar_exprs(&pfv);
-        let ind_app_params = mk_app_n(&ind_c, &params_e);
-        // the type's indices, instantiated with the params
-        let mut ind_rest = ind_ty.clone();
-        let mut j = 0;
-        while j < nparams {
-            let b = match &ind_rest.k {
-                K::Pi(_, b) => b.clone(),
-                _ => break,
-            };
-            ind_rest = b;
-            j += 1;
-        }
-        let ind_rest = inst_lparams(&instantiate(&ind_rest, &params_e), &ind_levels);
-        // motive: Π indices, Π (x : I params indices), Sort elim
-        let motive_ty = {
-            let mut ifs: Vec<u32> = Vec::new();
-            let mut cur = ind_rest.clone();
-            let mut t = 0;
-            while t < nindices {
-                let (d, b) = match &cur.k {
-                    K::Pi(d, b) => (d.clone(), b.clone()),
-                    _ => break,
-                };
-                let d = instantiate(&d, &tc.fvar_exprs(&ifs));
-                let f = tc.new_fvar(d);
-                ifs.push(f);
-                cur = b;
-                t += 1;
-            }
-            let major_ty = mk_app_n(&ind_app_params, &tc.fvar_exprs(&ifs));
-            let mf = tc.new_fvar(major_ty);
-            ifs.push(mf);
-            tc.mk_pi_fvars(&ifs, &mk_sort(elim_level.clone()))
-        };
-        let motive = tc.new_fvar(motive_ty);
-        let motive_e = mk_fvar(motive);
-        // minors
-        let mut minors: Vec<u32> = Vec::new();
-        let mut rule_parts: Vec<(Vec<u32>, E)> = Vec::new(); // (fields, body) per constructor
-        let mut ci = 0;
-        while ci < ctors.len() {
-            let cty = inst_lparams(&ctors[ci].1, &ind_levels);
-            let ctor_c = mk_const(rec_id - ctors.len() as u32 + ci as u32, Rc::new(ind_levels.clone()));
-            // instantiate params
-            let mut cur = cty.clone();
-            let mut j = 0;
-            while j < nparams {
-                let b = match &cur.k {
-                    K::Pi(_, b) => b.clone(),
-                    _ => break,
-                };
-                cur = b;
-                j += 1;
-            }
-            let mut cur = instantiate(&cur, &params_e);
-            let mut fields: Vec<u32> = Vec::new();
-            let mut f = 0;
-            while f < infos[ci].0 {
-                let (d, b) = match &cur.k {
-                    K::Pi(d, b) => (d.clone(), b.clone()),
-                    _ => break,
-                };
-                let fv = tc.new_fvar(d);
-                fields.push(fv);
-                cur = instantiate1(&b, &mk_fvar(fv));
-                f += 1;
-            }
-            // cur = I params idx
-            let (_, res_args) = spine(&cur);
-            let res_idx: Vec<E> = res_args[nparams..].to_vec();
-            let ctor_app = mk_app_n(&mk_app_n(&ctor_c, &params_e), &tc.fvar_exprs(&fields));
-            let mut ihs: Vec<u32> = Vec::new();
-            let mut f = 0;
-            while f < fields.len() {
-                if infos[ci].1[f] {
-                    let fty = tc.lctx[fields[f] as usize].clone();
-                    let (_, fargs) = spine(&fty);
-                    let idx: Vec<E> = fargs[nparams..].to_vec();
-                    let mut a = idx.clone();
-                    a.push(mk_fvar(fields[f]));
-                    let ih = tc.new_fvar(mk_app_n(&motive_e, &a));
-                    ihs.push(ih);
-                }
-                f += 1;
-            }
-            let mut ra = res_idx.clone();
-            ra.push(ctor_app);
-            let concl = mk_app_n(&motive_e, &ra);
-            let mut binders = fields.clone();
-            for h in &ihs {
-                binders.push(*h);
-            }
-            let minor_ty = tc.mk_pi_fvars(&binders, &concl);
-            let m = tc.new_fvar(minor_ty);
-            minors.push(m);
-            rule_parts.push((fields, mk_fvar(m)));
-            ci += 1;
-        }
-        // indices and major
-        let mut ifs: Vec<u32> = Vec::new();
-        let mut cur = ind_rest.clone();
-        let mut t = 0;
-        while t < nindices {
-            let (d, b) = match &cur.k {
-                K::Pi(d, b) => (d.clone(), b.clone()),
-                _ => break,
-            };
-            let d = instantiate(&d, &tc.fvar_exprs(&ifs));
-            let f = tc.new_fvar(d);
-            ifs.push(f);
-            cur = b;
-            t += 1;
-        }
-        let major = tc.new_fvar(mk_app_n(&ind_app_params, &tc.fvar_exprs(&ifs)));
-        let mut concl_args = tc.fvar_exprs(&ifs);
-        concl_args.push(mk_fvar(major));
-        let concl = mk_app_n(&motive_e, &concl_args);
-        let mut all: Vec<u32> = pfv.clone();
-        all.push(motive);
-        for m in &minors {
-            all.push(*m);
-        }
-        for i in &ifs {
-            all.push(*i);
-        }
-        all.push(major);
-        let rec_ty = tc.mk_pi_fvars(&all, &concl);
-        // rules: λ params motive minors fields, minor fields (rec params motive minors idx field)...
-        let rec_levels: Vec<Level> = {
-            let mut v = Vec::new();
-            let mut i = 0;
-            while i < rec_lparams.len() {
-                v.push(Level::Param(i as u32));
-                i += 1;
-            }
-            v
-        };
-        let rec_c = mk_const(rec_id, Rc::new(rec_levels));
-        let mut prefix: Vec<E> = params_e.clone();
-        prefix.push(motive_e.clone());
-        for m in &minors {
-            prefix.push(mk_fvar(*m));
-        }
-        let rec_prefix = mk_app_n(&rec_c, &prefix);
-        let mut rules: Vec<RecRule> = Vec::new();
-        let mut ci = 0;
-        while ci < rule_parts.len() {
-            let (fields, minor) = (&rule_parts[ci].0, &rule_parts[ci].1);
-            let mut args = tc.fvar_exprs(fields);
-            let mut f = 0;
-            while f < fields.len() {
-                if infos[ci].1[f] {
-                    let fty = tc.lctx[fields[f] as usize].clone();
-                    let (_, fargs) = spine(&fty);
-                    let mut a: Vec<E> = fargs[nparams..].to_vec();
-                    a.push(mk_fvar(fields[f]));
-                    args.push(mk_app_n(&rec_prefix, &a));
-                }
-                f += 1;
-            }
-            let body = mk_app_n(minor, &args);
-            let mut binders: Vec<u32> = pfv.clone();
-            binders.push(motive);
-            for m in &minors {
-                binders.push(*m);
-            }
-            for x in fields {
-                binders.push(*x);
-            }
-            let rhs = tc.mk_lam_fvars(&binders, &body);
-            rules.push(RecRule { nfields: fields.len(), rhs });
-            ci += 1;
-        }
-        Ok((rec_lparams, rec_ty, rules, elim_large))
-    }
-
-    // A single-constructor proposition eliminates into any universe if every field is a proof or appears
-    // in the result's indices.
-    fn prop_ctor_allows_large(&self, cty: &E, nparams: usize) -> bool {
-        let mut tc = Tc::new(self, 64);
-        let mut fvs: Vec<u32> = Vec::new();
-        let mut cur = cty.clone();
-        let mut i = 0;
-        loop {
-            let (d, b) = match &cur.k {
-                K::Pi(d, b) => (d.clone(), b.clone()),
-                _ => break,
-            };
-            let d = instantiate(&d, &tc.fvar_exprs(&fvs));
-            let f = tc.new_fvar(d);
-            fvs.push(f);
-            cur = b;
-            i += 1;
-        }
-        let res = instantiate(&cur, &tc.fvar_exprs(&fvs));
-        let (_, args) = spine(&res);
-        let mut j = nparams;
-        while j < i {
-            let fty = tc.lctx[fvs[j] as usize].clone();
-            let is_prop = match tc.infer(&fty, true) {
-                Ok(s) => match &tc.whnf(&s).k {
-                    K::Sort(l) => level_is_zero(l),
-                    _ => false,
-                },
-                Err(_) => false,
-            };
-            let mut in_idx = false;
-            let mut a = nparams;
-            while a < args.len() {
-                if let K::FVar(x) = &args[a].k {
-                    if *x == fvs[j] {
-                        in_idx = true;
-                    }
-                }
-                a += 1;
-            }
-            if !is_prop && !in_idx {
-                return false;
-            }
-            j += 1;
-        }
-        true
+        self.reserve(&format!("{}.rec", name), Vec::new(), placeholder)?;
+        Ok(())
     }
 
     // casesOn params motive indices major minors := rec params motive (λ fields ihs, minor fields) indices major
-    fn build_cases_on(
-        &self,
-        _ind: u32,
-        rec_id: u32,
-        nparams: usize,
-        nindices: usize,
-        infos: &[(usize, Vec<bool>)],
-        rec_ty: &E,
-        _elim_large: bool,
-    ) -> (E, E) {
+    fn build_cases_on(&self, rec_id: u32, nparams: usize, nindices: usize, infos: &[(usize, usize)], rec_ty: &E) -> (E, E) {
         let nminors = infos.len();
         let mut tc = Tc::new(self, 64);
         // open the recursor's type
@@ -1354,14 +1283,7 @@ impl Env {
         let mut ci = 0;
         while ci < nminors {
             let mty = tc.lctx[rec_minors[ci] as usize].clone();
-            // open fields and ihs
-            let nf = infos[ci].0;
-            let mut nih = 0;
-            for r in &infos[ci].1 {
-                if *r {
-                    nih += 1;
-                }
-            }
+            let (nf, nih) = infos[ci];
             let mut ffs: Vec<u32> = Vec::new();
             let mut cur = mty.clone();
             let mut j = 0;
@@ -1386,18 +1308,12 @@ impl Env {
             lam_minors.push(tc.mk_lam_fvars(&ffs, &body));
             ci += 1;
         }
-        let rec_levels: Vec<Level> = match &self.consts.get(rec_id as usize) {
-            Some(c) => {
-                let mut v = Vec::new();
-                let mut i = 0;
-                while i < c.lparams.len() {
-                    v.push(Level::Param(i as u32));
-                    i += 1;
-                }
-                v
-            }
-            None => Vec::new(),
-        };
+        let mut rec_levels: Vec<Level> = Vec::new();
+        let mut i = 0;
+        while i < self.consts[rec_id as usize].lparams.len() {
+            rec_levels.push(Level::Param(i as u32));
+            i += 1;
+        }
         let rec_c = mk_const(rec_id, Rc::new(rec_levels));
         let mut args = tc.fvar_exprs(&params);
         args.push(mk_fvar(motive));
@@ -1438,7 +1354,7 @@ impl Env {
             }
             K::FVar(i) => format!("_x{}", i),
             K::Sort(l) => {
-                if *l == Level::Zero {
+                if **l == Level::Zero {
                     "Prop".to_string()
                 } else {
                     format!("Sort {}", show_level(l, &[]))
@@ -1486,13 +1402,14 @@ impl Env {
                 names.push(n.clone());
                 let bs = self.show_core(b, names, 0);
                 names.pop();
-                if b.lbr == 0 {
+                if b.lbr() == 0 {
                     format!("{} → {}", ts, bs)
                 } else {
                     format!("({} : {}) → {}", n, ts, bs)
                 }
             }
-            K::Let(t, v, b) => {
+            K::Let(lx) => {
+                let (t, v, b) = (&lx.0, &lx.1, &lx.2);
                 let n = format!("x{}", names.len());
                 let ts = self.show_core(t, names, 0);
                 let vs = self.show_core(v, names, 0);
@@ -1502,6 +1419,7 @@ impl Env {
                 format!("let {} : {} := {}; {}", n, ts, vs, bs)
             }
             K::Lit(n) => return n.to_decimal(),
+            K::Str(t) => return format!("{:?}", t.as_str()),
             K::Proj(_, i, x) => return format!("{}.{}", self.show_core(x, names, 2), i + 1),
         };
         if prec >= 1 {
@@ -1513,16 +1431,24 @@ impl Env {
 }
 
 // ----------------------------------------------------------------------------------- type checker
+//
+// A port of the Lean 4.37.1 kernel's type_checker.cpp: the same reduction rules (beta, delta guided by reducibility
+// hints, iota with K-like and structure-eta majors, quotients, zeta, projections, Nat and String literals) and the same
+// definitional equality (lazy delta, proof irrelevance, eta, structure eta, unit-like types).
 
 pub struct Tc<'a> {
     pub env: &'a Env,
     pub lctx: Vec<E>,
     nlparams: u32,
     whnf_cache: KMap<E>,
+    whnf_core_cache: KMap<E>,
     infer_cache: KMap<E>,
     infer_only_cache: KMap<E>,
     eq_cache: HashMap<(EKey, EKey), (), std::hash::BuildHasherDefault<KeyHasher>>,
+    fail_cache: HashMap<(EKey, EKey), (), std::hash::BuildHasherDefault<KeyHasher>>,
     lp_cache: HashMap<(u32, u32), Vec<(Rc<Vec<Level>>, E)>>,
+    eager: bool,
+    machine: Option<crate::machine::Machine<'a>>, // closed terms keep their values for the whole check
 }
 
 // Structural cache key (like the Lean kernel's `expr_map`): equal terms share the result even when they
@@ -1540,7 +1466,7 @@ impl Eq for EKey {}
 
 impl std::hash::Hash for EKey {
     fn hash<H: std::hash::Hasher>(&self, h: &mut H) {
-        h.write_u64(self.0.hash);
+        h.write_u64(self.0.hash());
     }
 }
 
@@ -1568,6 +1494,33 @@ fn key(e: &E) -> EKey {
     EKey(e.clone())
 }
 
+// Ordered pair key for the symmetric success and failure caches.
+fn pair_key(a: &E, b: &E) -> (EKey, EKey) {
+    if a.hash() <= b.hash() {
+        (key(a), key(b))
+    } else {
+        (key(b), key(a))
+    }
+}
+
+// The bound on numerals the kernel computes (LEAN_NAT_MAX_SIZE in the Lean kernel, 128 MB).
+const NAT_MAX_SIZE: usize = 128 * 1024 * 1024;
+
+// Does `e` mention a constant with id >= `from` (one not yet in the environment)?
+pub fn mentions_from(e: &E, from: u32) -> bool {
+    match &e.k {
+        K::Const(c, _) => *c >= from,
+        K::App(f, a) => mentions_from(f, from) || mentions_from(a, from),
+        K::Lam(t, b) | K::Pi(t, b) => mentions_from(t, from) || mentions_from(b, from),
+        K::Let(lx) => {
+            let (t, v, b) = (&lx.0, &lx.1, &lx.2);
+            mentions_from(t, from) || mentions_from(v, from) || mentions_from(b, from)
+        }
+        K::Proj(s, _, x) => *s >= from || mentions_from(x, from),
+        _ => false,
+    }
+}
+
 impl<'a> Tc<'a> {
     pub fn new(env: &'a Env, nlparams: u32) -> Tc<'a> {
         Tc {
@@ -1575,11 +1528,21 @@ impl<'a> Tc<'a> {
             lctx: Vec::new(),
             nlparams,
             whnf_cache: HashMap::default(),
+            whnf_core_cache: HashMap::default(),
             infer_cache: HashMap::default(),
             infer_only_cache: HashMap::default(),
             eq_cache: HashMap::default(),
+            fail_cache: HashMap::default(),
             lp_cache: HashMap::new(),
+            eager: false,
+            machine: None,
         }
+    }
+
+    pub fn with_lctx(env: &'a Env, nlparams: u32, lctx: Vec<E>) -> Tc<'a> {
+        let mut tc = Tc::new(env, nlparams);
+        tc.lctx = lctx;
+        tc
     }
 
     pub fn new_fvar(&mut self, ty: E) -> u32 {
@@ -1626,6 +1589,26 @@ impl<'a> Tc<'a> {
         }
     }
 
+    // "abc" ~> String.ofList [Char.ofNat 97, Char.ofNat 98, Char.ofNat 99]
+    fn str_lit_to_ctor(&self, s: &str) -> Option<E> {
+        let env = self.env;
+        if env.string_of_list == NONE || env.list_nil == NONE || env.list_cons == NONE || env.char_ == NONE || env.char_of_nat == NONE {
+            return None;
+        }
+        let zero = Rc::new(vec![Level::Zero]);
+        let ch = mk_const0(env.char_);
+        let cons = mk_app(mk_const(env.list_cons, zero.clone()), ch.clone());
+        let mut r = mk_app(mk_const(env.list_nil, zero), ch);
+        let cs: Vec<char> = s.chars().collect();
+        let mut i = cs.len();
+        while i > 0 {
+            i -= 1;
+            let c = mk_app(mk_const0(env.char_of_nat), mk_lit(Nat::Small(cs[i] as u64)));
+            r = mk_app(mk_app(cons.clone(), c), r);
+        }
+        Some(mk_app(mk_const0(env.string_of_list), r))
+    }
+
     // ----------------------------------------------------------------------------------- whnf
 
     fn beta(&self, f: &E, args: &[E]) -> E {
@@ -1643,137 +1626,273 @@ impl<'a> Tc<'a> {
         mk_app_n(&r, &args[n..])
     }
 
-    // `proj i (C params fields)` ~> field i
-    fn reduce_proj(&mut self, e: &E) -> Option<E> {
-        let (i, x) = match &e.k {
-            K::Proj(_, i, x) => (*i as usize, x.clone()),
-            _ => return None,
+    fn is_ctor_app(&self, e: &E) -> Option<u32> {
+        match head_const(e) {
+            Some(c) => match &self.env.consts[c as usize].kind {
+                Kind::Ctor(_, _, _, _) => Some(c),
+                _ => None,
+            },
+            None => None,
+        }
+    }
+
+    // A structure: one constructor, no indices, not recursive.
+    fn is_struct(&self, ind: u32) -> Option<&'a IndVal> {
+        let env = self.env;
+        match &env.consts[ind as usize].kind {
+            Kind::Ind(iv) if iv.ctors.len() == 1 && iv.nindices == 0 && !iv.is_rec => Some(iv),
+            _ => None,
+        }
+    }
+
+    // field `idx` of `c` if it is a constructor of `st` (string literals are expanded first)
+    fn reduce_proj_core(&mut self, c: &E, st: u32, idx: usize) -> Option<E> {
+        let c = match &c.k {
+            K::Str(s) => {
+                let x = self.str_lit_to_ctor(s.as_str())?;
+                self.whnf(&x)
+            }
+            _ => c.clone(),
         };
-        let w = self.whnf(&x);
-        let (f, args) = spine(&w);
+        let (f, args) = spine(&c);
         match &f.k {
-            K::Const(c, _) => match &self.env.consts[*c as usize].kind {
-                Kind::Ctor(_, _, np, nf) if args.len() == np + nf && i < *nf => Some(args[np + i].clone()),
+            K::Const(k, _) => match &self.env.consts[*k as usize].kind {
+                Kind::Ctor(ind, _, np, _) if *ind == st && np + idx < args.len() => Some(args[np + idx].clone()),
                 _ => None,
             },
             _ => None,
         }
     }
 
-    pub fn whnf_core(&mut self, e: &E) -> E {
+    fn reduce_proj(&mut self, e: &E, cheap_proj: bool) -> Option<E> {
+        let (st, i, x) = match &e.k {
+            K::Proj(st, i, x) => (*st, *i as usize, x.clone()),
+            _ => return None,
+        };
+        let c = if cheap_proj { self.whnf_core(&x, true) } else { self.whnf(&x) };
+        self.reduce_proj_core(&c, st, i)
+    }
+
+    pub fn whnf_core(&mut self, e: &E, cheap_proj: bool) -> E {
         match &e.k {
-            K::App(_, _) => {}
-            K::Proj(_, _, _) => {
-                return match self.reduce_proj(e) {
-                    Some(r) => self.whnf_core(&r),
-                    None => e.clone(),
-                };
-            }
-            K::Let(_, v, b) => {
-                let r = instantiate1(b, v);
-                return self.whnf_core(&r);
-            }
+            K::App(_, _) | K::Proj(_, _, _) | K::Let(_) => {}
             _ => return e.clone(),
         }
-        let (f, args) = spine(e);
-        let f2 = self.whnf_core(&f);
-        let r = match &f2.k {
-            K::Lam(_, _) => {
-                let b = self.beta(&f2, &args);
-                self.whnf_core(&b)
+        if !cheap_proj {
+            if let Some(r) = self.whnf_core_cache.get(&key(e)) {
+                return r.clone();
             }
-            K::Const(c, ls) => {
-                let c = *c;
-                let ls = ls.clone();
-                match self.iota(c, &ls, &args) {
-                    Some(x) => self.whnf_core(&x),
-                    None => {
-                        if Rc::ptr_eq(&f, &f2) {
-                            e.clone()
-                        } else {
-                            mk_app_n(&f2, &args)
-                        }
-                    }
-                }
+        }
+        let r = match &e.k {
+            K::Proj(_, _, _) => match self.reduce_proj(e, cheap_proj) {
+                Some(m) => self.whnf_core(&m, cheap_proj),
+                None => e.clone(),
+            },
+            K::Let(lx) => {
+                let (_, v, b) = (&lx.0, &lx.1, &lx.2);
+                let r = instantiate1(b, v);
+                self.whnf_core(&r, cheap_proj)
             }
             _ => {
-                if Rc::ptr_eq(&f, &f2) {
-                    e.clone()
+                let (f0, args) = spine(e);
+                let f = self.whnf_core(&f0, cheap_proj);
+                if let K::Lam(_, _) = &f.k {
+                    let b = self.beta(&f, &args);
+                    self.whnf_core(&b, cheap_proj)
+                } else if Rc::ptr_eq(&f, &f0) {
+                    match self.reduce_recursor(&f, &args) {
+                        Some(x) => self.whnf_core(&x, cheap_proj),
+                        None => e.clone(),
+                    }
                 } else {
-                    mk_app_n(&f2, &args)
+                    let x = mk_app_n(&f, &args);
+                    self.whnf_core(&x, cheap_proj)
                 }
             }
         };
-
+        if !cheap_proj {
+            self.whnf_core_cache.insert(key(e), r.clone());
+        }
         r
     }
 
-    fn iota(&mut self, c: u32, ls: &Rc<Vec<Level>>, args: &[E]) -> Option<E> {
-        let env = self.env;
-        let (ind, nparams, nindices, nminors, rules) = match &env.consts[c as usize].kind {
-            Kind::Rec(ind, np, ni, nm, rules) => (*ind, *np, *ni, *nm, rules),
+    fn reduce_recursor(&mut self, f: &E, args: &[E]) -> Option<E> {
+        let (c, ls) = match &f.k {
+            K::Const(c, ls) => (*c, ls.clone()),
             _ => return None,
         };
-        let major_idx = nparams + 1 + nminors + nindices;
+        let env = self.env;
+        match &env.consts[c as usize].kind {
+            Kind::Rec(rv) => self.iota(c, rv, &ls, args),
+            Kind::Quot(q) if *q == QUOT_LIFT || *q == QUOT_IND => {
+                // Quot.lift f h (Quot.mk r a) ~> f a ;  Quot.ind h (Quot.mk r a) ~> h a
+                let (mk_pos, arg_pos) = if *q == QUOT_LIFT { (5, 3) } else { (4, 3) };
+                if args.len() <= mk_pos {
+                    return None;
+                }
+                let mk = self.whnf(&args[mk_pos]);
+                let (mf, margs) = spine(&mk);
+                match &mf.k {
+                    K::Const(m, _) if *m == env.quot_mk && margs.len() == 3 => {}
+                    _ => return None,
+                }
+                let r = mk_app(args[arg_pos].clone(), margs[2].clone());
+                Some(mk_app_n(&r, &args[mk_pos + 1..]))
+            }
+            _ => None,
+        }
+    }
+
+    // For K-like recursors (Eq.rec and friends), any major premise whose type is the right instance can be replaced by
+    // the single constructor.
+    fn to_ctor_when_k(&mut self, rv: &RecVal, major: &E) -> E {
+        let t = match self.infer(major, true) {
+            Ok(t) => t,
+            Err(_) => return major.clone(),
+        };
+        let app_type = self.whnf(&t);
+        let (hf, hargs) = spine(&app_type);
+        let ind = match &hf.k {
+            K::Const(i, _) if *i == rv.ind => *i,
+            _ => return major.clone(),
+        };
+        let ls = match &hf.k {
+            K::Const(_, ls) => ls.clone(),
+            _ => return major.clone(),
+        };
+        let ctor = match &self.env.consts[ind as usize].kind {
+            Kind::Ind(iv) if !iv.ctors.is_empty() => iv.ctors[0],
+            _ => return major.clone(),
+        };
+        if hargs.len() < rv.nparams {
+            return major.clone();
+        }
+        let new_ctor = mk_app_n(&mk_const(ctor, ls), &hargs[..rv.nparams]);
+        let nt = match self.infer(&new_ctor, true) {
+            Ok(t) => t,
+            Err(_) => return major.clone(),
+        };
+        if !self.is_def_eq(&app_type, &nt) {
+            return major.clone();
+        }
+        new_ctor
+    }
+
+    // `mk e.1 ... e.n` for a major of a (non-recursive) structure type, so that its recursor computes: eta for
+    // structures. Not for structures that are propositions without large elimination.
+    fn to_ctor_when_struct(&mut self, rv: &RecVal, rec_c: u32, major: &E) -> E {
+        let env = self.env;
+        let iv = match self.is_struct(rv.ind) {
+            Some(iv) => iv,
+            None => return major.clone(),
+        };
+        if self.is_ctor_app(major).is_some() {
+            return major.clone();
+        }
+        let t = match self.infer(major, true) {
+            Ok(t) => t,
+            Err(_) => return major.clone(),
+        };
+        let et = self.whnf(&t);
+        let (hf, hargs) = spine(&et);
+        let ls = match &hf.k {
+            K::Const(i, ls) if *i == rv.ind => ls.clone(),
+            _ => return major.clone(),
+        };
+        // large-eliminating iff the recursor has one universe more than the first type of its block
+        if rv.all.is_empty() || env.consts[rec_c as usize].lparams.len() == env.consts[rv.all[0] as usize].lparams.len() {
+            return major.clone();
+        }
+        let ctor = iv.ctors[0];
+        let nf = match &env.consts[ctor as usize].kind {
+            Kind::Ctor(_, _, _, nf) => *nf,
+            _ => return major.clone(),
+        };
+        if hargs.len() < iv.nparams {
+            return major.clone();
+        }
+        let mut r = mk_app_n(&mk_const(ctor, ls), &hargs[..iv.nparams]);
+        let mut i = 0;
+        while i < nf {
+            r = mk_app(r, mk_proj(rv.ind, i as u32, major.clone()));
+            i += 1;
+        }
+        r
+    }
+
+    fn iota(&mut self, c: u32, rv: &'a RecVal, ls: &Rc<Vec<Level>>, args: &[E]) -> Option<E> {
+        let env = self.env;
+        let major_idx = rv.major_idx();
         if args.len() <= major_idx {
             return None;
         }
-        let mut major = self.whnf(&args[major_idx]);
-        if let K::Lit(n) = &major.k {
-            if ind == env.nat {
-                major = self.nat_lit_to_ctor(n);
-            }
+        let mut major = args[major_idx].clone();
+        if rv.k {
+            major = self.to_ctor_when_k(rv, &major);
         }
+        let mt = self.infer(&major, true).ok()?;
+        if !self.is_prop(&mt).unwrap_or(false) {
+            major = self.whnf(&major);
+        }
+        let expanded = match &major.k {
+            K::Lit(n) => Some(self.nat_lit_to_ctor(n)),
+            K::Str(s) => {
+                let x = self.str_lit_to_ctor(s.as_str())?;
+                Some(self.whnf(&x))
+            }
+            _ => None,
+        };
+        major = match expanded {
+            Some(x) => x,
+            None => self.to_ctor_when_struct(rv, c, &major),
+        };
         let (cf, cargs) = spine(&major);
-        let (cind, cidx) = match &cf.k {
-            K::Const(cc, _) => match &env.consts[*cc as usize].kind {
-                Kind::Ctor(ci, idx, _, _) => (*ci, *idx),
-                _ => return None,
-            },
+        let ctor = match &cf.k {
+            K::Const(k, _) => *k,
             _ => return None,
         };
-        if cind != ind {
+        let mut rule: Option<&'a RecRule> = None;
+        for r in &rv.rules {
+            if r.ctor == ctor {
+                rule = Some(r);
+            }
+        }
+        let rule = rule?;
+        if rule.nfields > cargs.len() || ls.len() != env.consts[c as usize].lparams.len() {
             return None;
         }
-        let rule = &rules[cidx];
-        if cargs.len() != nparams + rule.nfields {
-            return None;
-        }
-        let rhs = self.inst_val(c, cidx as u32, ls, &rule.rhs);
-        let mut new_args: Vec<E> = args[..nparams + 1 + nminors].to_vec();
-        let mut i = nparams;
-        while i < cargs.len() {
-            new_args.push(cargs[i].clone());
-            i += 1;
-        }
-        let mut j = major_idx + 1;
-        while j < args.len() {
-            new_args.push(args[j].clone());
-            j += 1;
-        }
+        let rhs = self.inst_val(c, ctor, ls, &rule.rhs);
+        let npre = rv.nparams + rv.nmotives + rv.nminors;
+        let mut new_args: Vec<E> = Vec::with_capacity(npre + rule.nfields + args.len() - major_idx);
+        new_args.extend_from_slice(&args[..npre]);
+        // the constructor's own parameters may differ from the recursor's (nested inductives)
+        new_args.extend_from_slice(&cargs[cargs.len() - rule.nfields..]);
+        new_args.extend_from_slice(&args[major_idx + 1..]);
         Some(self.beta(&rhs, &new_args))
     }
 
     // Operations on Nat literals, like the ones the Lean kernel does with GMP.
-    fn reduce_nat_e(&mut self, e: &E) -> Option<E> {
+    fn reduce_nat_e(&mut self, e: &E) -> Result<Option<E>, String> {
         if !matches!(e.k, K::App(_, _)) {
-            return None;
+            return Ok(None);
         }
         let (f, args) = spine(e);
         self.reduce_nat(&f, &args)
     }
 
-    fn reduce_nat(&mut self, f: &E, args: &[E]) -> Option<E> {
+    fn reduce_nat(&mut self, f: &E, args: &[E]) -> Result<Option<E>, String> {
         let c = match &f.k {
-            K::Const(c, _) => *c,
-            _ => return None,
+            K::Const(c, ls) if ls.is_empty() => *c,
+            _ => return Ok(None),
         };
         if c == self.env.nat_succ && args.len() == 1 {
-            let n = self.whnf_lit(&args[0])?;
-            return Some(mk_lit(n.succ()));
+            return match self.whnf_lit(&args[0]) {
+                Some(n) => Ok(Some(mk_lit(n.succ()))),
+                None => Ok(None),
+            };
         }
         if args.len() != 2 {
-            return None;
+            return Ok(None);
         }
         let mut op = NONE;
         for (cc, o) in &self.env.nat_ops {
@@ -1782,20 +1901,62 @@ impl<'a> Tc<'a> {
             }
         }
         if op == NONE {
-            return None;
+            return Ok(None);
         }
-        let x = self.whnf_lit(&args[0])?;
-        let y = self.whnf_lit(&args[1])?;
-        let r = match op {
-            0 => mk_lit(x.add(&y)),
-            1 => mk_lit(x.sub(&y)),
-            2 => mk_lit(x.mul(&y)),
-            3 => mk_lit(x.div(&y)),
-            4 => mk_lit(x.rem(&y)),
-            5 => self.mk_bool(x.eq(&y)),
-            _ => self.mk_bool(x.le(&y)),
+        let x = match self.whnf_lit(&args[0]) {
+            Some(x) => x,
+            None => return Ok(None),
         };
-        Some(r)
+        let y = match self.whnf_lit(&args[1]) {
+            Some(y) => y,
+            None => return Ok(None),
+        };
+        let r = match op {
+            0 => x.add(&y),
+            1 => x.sub(&y),
+            2 => x.mul(&y),
+            3 => x.div(&y),
+            4 => x.rem(&y),
+            5 => return Ok(Some(self.mk_bool(x.eq(&y)))),
+            6 => return Ok(Some(self.mk_bool(x.le(&y)))),
+            7 => {
+                let k = match y.small() {
+                    Some(k) if k <= u32::MAX as u64 => k,
+                    _ => return Err("the kernel refused to evaluate `Nat.pow` with an exponent that does not fit in 32 bits".to_string()),
+                };
+                let big = match x.small() {
+                    Some(b) => b > 1,
+                    None => true,
+                };
+                if big && k != 0 && x.size_bytes() > NAT_MAX_SIZE / (k as usize) {
+                    return Err("the kernel refused to evaluate `Nat.pow`: the result would be too large".to_string());
+                }
+                x.pow(k)
+            }
+            8 => x.gcd(&y),
+            9 => x.land(&y),
+            10 => x.lor(&y),
+            11 => x.xor(&y),
+            12 => {
+                if x.is_zero() {
+                    Nat::zero()
+                } else {
+                    let k = match y.small() {
+                        Some(k) if k <= u32::MAX as u64 => k,
+                        _ => return Err("the kernel refused to evaluate `Nat.shiftLeft` with a shift that does not fit in 32 bits".to_string()),
+                    };
+                    if x.size_bytes() + (k as usize) / 8 + 1 > NAT_MAX_SIZE {
+                        return Err("the kernel refused a `Nat` numeral larger than the maximum size".to_string());
+                    }
+                    x.shl(k)
+                }
+            }
+            _ => x.shr(&y),
+        };
+        if op <= 2 && r.size_bytes() > NAT_MAX_SIZE {
+            return Err("the kernel refused a `Nat` numeral larger than the maximum size".to_string());
+        }
+        Ok(Some(mk_lit(r)))
     }
 
     // The value of `e` as a literal, if its weak head normal form is a literal or `Nat.zero` (like `is_nat_lit_ext`).
@@ -1815,7 +1976,7 @@ impl<'a> Tc<'a> {
     // A constant's body with its universes instantiated, memoized: polymorphic ones (HAdd.hAdd.{0,0,0},
     // ite.{1}, List.rec...) are unfolded millions of times with the same levels.
     fn inst_val(&mut self, c: u32, slot: u32, ls: &Rc<Vec<Level>>, v: &E) -> E {
-        if ls.is_empty() || !v.lp {
+        if ls.is_empty() || !v.lp() {
             return v.clone();
         }
         if let Some(list) = self.lp_cache.get(&(c, slot)) {
@@ -1835,6 +1996,24 @@ impl<'a> Tc<'a> {
         r
     }
 
+    // The hint of the head constant if it is a definition that can be unfolded (`is_delta`).
+    fn delta_hint(&self, e: &E) -> Option<u32> {
+        let mut cur = e;
+        while let K::App(f, _) = &cur.k {
+            cur = f;
+        }
+        match &cur.k {
+            K::Const(c, ls) => {
+                let info = &self.env.consts[*c as usize];
+                match &info.kind {
+                    Kind::Defn(_, h) if ls.len() == info.lparams.len() => Some(*h),
+                    _ => None,
+                }
+            }
+            _ => None,
+        }
+    }
+
     fn unfold(&mut self, e: &E) -> Option<E> {
         let (f, args) = spine(e);
         self.unfold_spine(&f, &args)
@@ -1844,7 +2023,7 @@ impl<'a> Tc<'a> {
         let env = self.env;
         match &f.k {
             K::Const(c, ls) => match &env.consts[*c as usize].kind {
-                Kind::Defn(v, _) => {
+                Kind::Defn(v, _) if ls.len() == env.consts[*c as usize].lparams.len() => {
                     let v = self.inst_val(*c, u32::MAX, ls, v);
                     Some(self.beta(&v, args))
                 }
@@ -1856,7 +2035,7 @@ impl<'a> Tc<'a> {
 
     pub fn whnf(&mut self, e: &E) -> E {
         match &e.k {
-            K::Sort(_) | K::Pi(_, _) | K::Lam(_, _) | K::Lit(_) | K::FVar(_) | K::BVar(_) => return e.clone(),
+            K::Sort(_) | K::Pi(_, _) | K::Lam(_, _) | K::Lit(_) | K::Str(_) | K::FVar(_) | K::BVar(_) => return e.clone(),
             _ => {}
         }
         if let Some(r) = self.whnf_cache.get(&key(e)) {
@@ -1864,13 +2043,15 @@ impl<'a> Tc<'a> {
         }
         let mut t = e.clone();
         let r = loop {
-            let t1 = self.whnf_core(&t);
+            let t1 = self.whnf_core(&t, false);
             if !matches!(t1.k, K::App(_, _) | K::Const(_, _)) {
                 break t1; // neither a Nat operation nor a constant to unfold
             }
             let (f, args) = spine(&t1);
-            if let Some(v) = self.reduce_nat(&f, &args) {
-                break v;
+            match self.reduce_nat(&f, &args) {
+                Ok(Some(v)) => break v,
+                Ok(None) => {}
+                Err(_) => break t1, // too large: stays as it is (the kernel's error is a failure to reduce)
             }
             match self.unfold_spine(&f, &args) {
                 Some(t2) => t = t2,
@@ -1884,9 +2065,12 @@ impl<'a> Tc<'a> {
     // ----------------------------------------------------------------------------------- inference
 
     pub fn ensure_sort_of(&mut self, t: &E) -> Result<Level, String> {
+        if let K::Sort(l) = &t.k {
+            return Ok((**l).clone());
+        }
         let w = self.whnf(t);
         match &w.k {
-            K::Sort(l) => Ok(l.clone()),
+            K::Sort(l) => Ok((**l).clone()),
             _ => Err(format!("expected a type, but got `{}`", self.env.show(t))),
         }
     }
@@ -1897,6 +2081,19 @@ impl<'a> Tc<'a> {
         self.ensure_sort_of(&s)
     }
 
+    pub fn is_prop(&mut self, t: &E) -> Result<bool, String> {
+        let s = self.infer(t, true)?;
+        let l = self.ensure_sort_of(&s)?;
+        Ok(level_is_zero(&l))
+    }
+
+    fn check_level(&self, l: &Level) -> Result<(), String> {
+        if lnparams(l) > self.nlparams {
+            return Err("universe parameter out of scope".to_string());
+        }
+        Ok(())
+    }
+
     pub fn infer(&mut self, e: &E, only: bool) -> Result<E, String> {
         {
             let cache = if only { &self.infer_only_cache } else { &self.infer_cache };
@@ -1905,11 +2102,11 @@ impl<'a> Tc<'a> {
             }
         }
         let r = match &e.k {
-            K::BVar(_) => return Err("loose bound variable (elaborator bug)".to_string()),
+            K::BVar(_) => return Err("loose bound variable".to_string()),
             K::FVar(i) => self.lctx[*i as usize].clone(),
             K::Sort(l) => {
-                if lnparams(l) > self.nlparams && !only {
-                    return Err("universe parameter out of scope".to_string());
+                if !only {
+                    self.check_level(l)?;
                 }
                 mk_sort(lsucc(l))
             }
@@ -1923,14 +2120,26 @@ impl<'a> Tc<'a> {
                         ls.len()
                     ));
                 }
+                if !only {
+                    for l in ls.iter() {
+                        self.check_level(l)?;
+                    }
+                }
                 inst_lparams(&info.ty, ls)
             }
             K::Lit(_) => mk_const0(self.env.nat),
+            K::Str(_) => {
+                if self.env.string == NONE {
+                    return Err("string literal without `String`".to_string());
+                }
+                mk_const0(self.env.string)
+            }
             K::App(_, _) => self.infer_app(e, only)?,
             K::Proj(st, i, x) => self.infer_proj(*st, *i, x, only)?,
             K::Lam(_, _) => self.infer_lam(e, only)?,
             K::Pi(_, _) => self.infer_pi(e, only)?,
-            K::Let(t, v, b) => {
+            K::Let(lx) => {
+                let (t, v, b) = (&lx.0, &lx.1, &lx.2);
                 if !only {
                     self.ensure_type(t)?;
                     let vt = self.infer(v, false)?;
@@ -1952,53 +2161,53 @@ impl<'a> Tc<'a> {
 
     fn infer_proj(&mut self, st: u32, i: u32, x: &E, only: bool) -> Result<E, String> {
         let env = self.env;
-        let xt = self.infer(x, only)?;
-        let xt = self.whnf(&xt);
+        let xt0 = self.infer(x, only)?;
+        let xt = self.whnf(&xt0);
         let (f, args) = spine(&xt);
         let ls = match &f.k {
             K::Const(c, ls) if *c == st => ls.clone(),
             _ => return Err(format!("projection of something that is not `{}`", env.consts[st as usize].name)),
         };
         let (np, ctor) = match &env.consts[st as usize].kind {
-            Kind::Ind(np, 0, cs) if cs.len() == 1 => (*np, cs[0]),
-            _ => return Err(format!("`{}` is not a structure", env.consts[st as usize].name)),
+            Kind::Ind(iv) if iv.ctors.len() == 1 && args.len() == iv.nparams + iv.nindices => (iv.nparams, iv.ctors[0]),
+            _ => return Err(format!("invalid projection of `{}`", env.consts[st as usize].name)),
         };
-        if args.len() != np {
-            return Err("projection with wrong parameters".to_string());
-        }
         let mut t = inst_lparams(&env.consts[ctor as usize].ty, &ls);
         let mut k = 0;
         while k < np {
+            t = self.whnf(&t);
             t = match &t.k {
                 K::Pi(_, b) => instantiate1(b, &args[k]),
                 _ => return Err("malformed constructor".to_string()),
             };
             k += 1;
         }
+        let is_prop_type = self.is_prop(&xt)?;
         let mut j = 0;
         while j < i {
-            t = match &t.k {
-                K::Pi(_, b) => instantiate1(b, &mk_proj(st, j, x.clone())),
+            t = self.whnf(&t);
+            let (d, b) = match &t.k {
+                K::Pi(d, b) => (d.clone(), b.clone()),
                 _ => return Err("projection index too large".to_string()),
             };
+            if b.lbr() > 0 {
+                // a later field depends on this one: from a proof, only proofs can be projected
+                if is_prop_type && !self.is_prop(&d)? {
+                    return Err("projection of data out of a proof".to_string());
+                }
+                t = instantiate1(&b, &mk_proj(st, j, x.clone()));
+            } else {
+                t = b;
+            }
             j += 1;
         }
+        t = self.whnf(&t);
         let ft = match &t.k {
             K::Pi(d, _) => d.clone(),
             _ => return Err("projection index too large".to_string()),
         };
-        // From a proof (a structure in Prop) only proofs can be projected.
-        if !only {
-            let s = self.infer(&xt, true)?;
-            if let K::Sort(l) = &self.whnf(&s).k {
-                if level_is_zero(l) {
-                    let fs = self.infer(&ft, true)?;
-                    let is_prop = matches!(&self.whnf(&fs).k, K::Sort(l2) if level_is_zero(l2));
-                    if !is_prop {
-                        return Err("projection of data out of a proof".to_string());
-                    }
-                }
-            }
+        if is_prop_type && !self.is_prop(&ft)? {
+            return Err("projection of data out of a proof".to_string());
         }
         Ok(ft)
     }
@@ -2023,7 +2232,18 @@ impl<'a> Tc<'a> {
             };
             if !only {
                 let at = self.infer(a, false)?;
-                if !self.is_def_eq(&at, &d) {
+                // `eagerReduce _ _` arguments are checked with eager Nat reduction (open terms included)
+                let eager = self.env.eager_reduce != NONE && head_const(a) == Some(self.env.eager_reduce) && {
+                    let (_, xs) = spine(a);
+                    xs.len() == 2
+                };
+                let saved = self.eager;
+                if eager {
+                    self.eager = true;
+                }
+                let ok = self.is_def_eq(&at, &d);
+                self.eager = saved;
+                if !ok {
                     return Err(format!(
                         "argument with wrong type in `{}`:\n  `{}` has type\n  {}\nbut is expected to have type\n  {}",
                         self.env.show(&f),
@@ -2092,12 +2312,14 @@ impl<'a> Tc<'a> {
         if expr_eq(a, b) {
             return true;
         }
-        let k = (key(a), key(b));
+        let k = pair_key(a, b);
         if self.eq_cache.contains_key(&k) {
             return true;
         }
         if self.closed_data(a, b) {
-            match crate::machine::closed_def_eq(self.env, a, b) {
+            let env = self.env;
+            let m = self.machine.get_or_insert_with(|| crate::machine::Machine::new(env));
+            match m.closed_def_eq(a, b) {
                 Some(true) => {
                     self.eq_cache.insert(k, ());
                     return true;
@@ -2116,7 +2338,7 @@ impl<'a> Tc<'a> {
     // Is it worth trying the call-by-need machine (machine.rs)? Both sides closed, and one of them looking like data (a
     // literal or an applied constructor), as in `decide p =?= true`.
     fn closed_data(&self, a: &E, b: &E) -> bool {
-        let closed = |e: &E| e.lbr == 0 && !e.fv && !e.lp;
+        let closed = |e: &E| e.lbr() == 0 && !e.fv() && !e.lp();
         let data = |e: &E| match &e.k {
             K::Lit(_) => true,
             _ => match head_const(e) {
@@ -2127,12 +2349,30 @@ impl<'a> Tc<'a> {
         closed(a) && closed(b) && (data(a) || data(b))
     }
 
+    fn levels_eq(ls: &[Level], ms: &[Level]) -> bool {
+        if ls.len() != ms.len() {
+            return false;
+        }
+        let mut i = 0;
+        while i < ls.len() {
+            if !level_eq(&ls[i], &ms[i]) {
+                return false;
+            }
+            i += 1;
+        }
+        true
+    }
+
     fn quick(&mut self, a: &E, b: &E) -> Option<bool> {
+        if expr_eq(a, b) || self.eq_cache.contains_key(&pair_key(a, b)) {
+            return Some(true);
+        }
         match (&a.k, &b.k) {
             (K::Sort(x), K::Sort(y)) => Some(level_eq(x, y)),
             (K::Lam(_, _), K::Lam(_, _)) => Some(self.def_eq_binding(a, b)),
             (K::Pi(_, _), K::Pi(_, _)) => Some(self.def_eq_binding(a, b)),
             (K::Lit(x), K::Lit(y)) => Some(x.eq(y)),
+            (K::Str(x), K::Str(y)) => Some(x == y),
             _ => None,
         }
     }
@@ -2148,12 +2388,15 @@ impl<'a> Tc<'a> {
                 _ => break,
             };
             let vals = self.fvar_exprs(&fvs);
-            let dx = instantiate(&dx, &vals);
+            let same = expr_eq(&dx, &dy);
             let dy = instantiate(&dy, &vals);
-            if !self.is_def_eq(&dx, &dy) {
-                return false;
+            if !same {
+                let dx = instantiate(&dx, &vals);
+                if !self.is_def_eq(&dx, &dy) {
+                    return false;
+                }
             }
-            let f = self.new_fvar(dx);
+            let f = self.new_fvar(dy);
             fvs.push(f);
             x = bx;
             y = by;
@@ -2164,132 +2407,86 @@ impl<'a> Tc<'a> {
         self.is_def_eq(&x, &y)
     }
 
-    fn is_proof(&mut self, e: &E) -> Option<E> {
-        let t = match self.infer(e, true) {
-            Ok(t) => t,
-            Err(_) => return None,
-        };
-        let s = match self.infer(&t, true) {
-            Ok(s) => s,
-            Err(_) => return None,
-        };
-        let s = self.whnf(&s);
-        match &s.k {
-            K::Sort(l) => {
-                if *l == Level::Zero {
-                    Some(t)
-                } else {
-                    None
-                }
-            }
-            _ => None,
+    fn def_eq_proof_irrel(&mut self, a: &E, b: &E) -> Option<bool> {
+        let ta = self.infer(a, true).ok()?;
+        if !self.is_prop(&ta).ok()? {
+            return None;
         }
+        let tb = self.infer(b, true).ok()?;
+        Some(self.is_def_eq(&ta, &tb))
     }
 
     fn def_eq_core(&mut self, a: &E, b: &E) -> bool {
         if let Some(r) = self.quick(a, b) {
             return r;
         }
-        // proof irrelevance
-        if let Some(ta) = self.is_proof(a) {
-            if let Some(tb) = self.is_proof(b) {
-                return self.is_def_eq(&ta, &tb);
+        // proofs by reflection: a closed `t =?= true` is decided by evaluating `t`
+        if self.env.bool_true != NONE && (!a.fv() || self.eager) {
+            if let K::Const(c, _) = &b.k {
+                if *c == self.env.bool_true {
+                    let w = self.whnf(a);
+                    if matches!(&w.k, K::Const(d, _) if *d == self.env.bool_true) {
+                        return true;
+                    }
+                }
             }
         }
-        let a1 = self.whnf_core(a);
-        let b1 = self.whnf_core(b);
+        if let Some(r) = self.def_eq_proof_irrel(a, b) {
+            return r;
+        }
+        let mut a1 = self.whnf_core(a, true);
+        let mut b1 = self.whnf_core(b, true);
         if !Rc::ptr_eq(&a1, a) || !Rc::ptr_eq(&b1, b) {
-            if expr_eq(&a1, &b1) {
-                return true;
-            }
             if let Some(r) = self.quick(&a1, &b1) {
                 return r;
             }
         }
-        self.lazy_delta(a1, b1)
-    }
-
-    fn delta_height(&self, e: &E) -> Option<u32> {
-        match head_const(e) {
-            Some(c) => match &self.env.consts[c as usize].kind {
-                Kind::Defn(_, h) => Some(*h),
-                _ => None,
-            },
-            None => None,
+        if let Some(r) = self.lazy_delta(&mut a1, &mut b1) {
+            return r;
         }
-    }
-
-    fn lazy_delta(&mut self, a0: E, b0: E) -> bool {
-        let mut a = a0;
-        let mut b = b0;
-        loop {
-            if let Some(x) = self.reduce_nat_e(&a) {
-                a = x;
-            }
-            if let Some(y) = self.reduce_nat_e(&b) {
-                b = y;
-            }
-            if expr_eq(&a, &b) {
-                return true;
-            }
-            if let Some(r) = self.quick(&a, &b) {
-                return r;
-            }
-            let ha = self.delta_height(&a);
-            let hb = self.delta_height(&b);
-            match (ha, hb) {
-                (None, None) => break,
-                (Some(_), None) => {
-                    let u = self.unfold(&a).unwrap_or(a.clone());
-                    a = self.whnf_core(&u);
-                }
-                (None, Some(_)) => {
-                    let u = self.unfold(&b).unwrap_or(b.clone());
-                    b = self.whnf_core(&u);
-                }
-                (Some(x), Some(y)) => {
-                    if head_const(&a) == head_const(&b) && self.same_head_args(&a, &b) {
-                        return true;
-                    }
-                    if x > y {
-                        let u = self.unfold(&a).unwrap_or(a.clone());
-                        a = self.whnf_core(&u);
-                    } else if y > x {
-                        let u = self.unfold(&b).unwrap_or(b.clone());
-                        b = self.whnf_core(&u);
-                    } else {
-                        let u = self.unfold(&a).unwrap_or(a.clone());
-                        a = self.whnf_core(&u);
-                        let v = self.unfold(&b).unwrap_or(b.clone());
-                        b = self.whnf_core(&v);
-                    }
+        match (&a1.k, &b1.k) {
+            (K::Const(c, ls), K::Const(d, ms)) if c == d && Tc::levels_eq(ls, ms) => return true,
+            (K::FVar(x), K::FVar(y)) if x == y => return true,
+            (K::Proj(s, i, x), K::Proj(t, j, y)) if s == t && i == j => {
+                let (s, i) = (*s, *i as usize);
+                if self.lazy_delta_proj(x.clone(), y.clone(), s, i) {
+                    return true;
                 }
             }
+            _ => {}
         }
-        self.def_eq_whnf(&a, &b)
+        // whnf_core again, now reducing projections with whnf
+        let a2 = self.whnf_core(&a1, false);
+        let b2 = self.whnf_core(&b1, false);
+        if !Rc::ptr_eq(&a2, &a1) || !Rc::ptr_eq(&b2, &b1) {
+            return self.def_eq_core(&a2, &b2);
+        }
+        if self.def_eq_app(&a1, &b1) {
+            return true;
+        }
+        if self.try_eta(&a1, &b1) || self.try_eta(&b1, &a1) {
+            return true;
+        }
+        if self.try_eta_struct(&a1, &b1) || self.try_eta_struct(&b1, &a1) {
+            return true;
+        }
+        if let Some(r) = self.try_str_lit(&a1, &b1) {
+            return r;
+        }
+        if let Some(r) = self.try_str_lit(&b1, &a1) {
+            return r;
+        }
+        self.def_eq_unit_like(&a1, &b1)
     }
 
-    // Same head constant: compare universes and arguments without unfolding.
-    fn same_head_args(&mut self, a: &E, b: &E) -> bool {
-        let (fa, xa) = spine(a);
-        let (fb, xb) = spine(b);
-        if xa.len() != xb.len() {
+    fn def_eq_app(&mut self, a: &E, b: &E) -> bool {
+        if !matches!(a.k, K::App(_, _)) || !matches!(b.k, K::App(_, _)) {
             return false;
         }
-        match (&fa.k, &fb.k) {
-            (K::Const(c, ls), K::Const(d, ms)) => {
-                if c != d || ls.len() != ms.len() {
-                    return false;
-                }
-                let mut i = 0;
-                while i < ls.len() {
-                    if !level_eq(&ls[i], &ms[i]) {
-                        return false;
-                    }
-                    i += 1;
-                }
-            }
-            _ => return false,
+        let (fa, xa) = spine(a);
+        let (fb, xb) = spine(b);
+        if xa.len() != xb.len() || !self.is_def_eq(&fa, &fb) {
+            return false;
         }
         let mut i = 0;
         while i < xa.len() {
@@ -2301,74 +2498,271 @@ impl<'a> Tc<'a> {
         true
     }
 
-    fn def_eq_whnf(&mut self, a: &E, b: &E) -> bool {
-        // literals against Nat constructors
-        if let K::Lit(n) = &a.k {
-            if head_const(b) == Some(self.env.nat_succ) || head_const(b) == Some(self.env.nat_zero) {
-                let c = self.nat_lit_to_ctor(n);
-                return self.is_def_eq(&c, b);
-            }
+    fn def_eq_args(&mut self, a: &E, b: &E) -> bool {
+        let (_, xa) = spine(a);
+        let (_, xb) = spine(b);
+        if xa.len() != xb.len() {
+            return false;
         }
-        if let K::Lit(n) = &b.k {
-            if head_const(a) == Some(self.env.nat_succ) || head_const(a) == Some(self.env.nat_zero) {
-                let c = self.nat_lit_to_ctor(n);
-                return self.is_def_eq(a, &c);
+        let mut i = 0;
+        while i < xa.len() {
+            if !self.is_def_eq(&xa[i], &xb[i]) {
+                return false;
             }
+            i += 1;
         }
-        match (&a.k, &b.k) {
-            (K::Const(c, ls), K::Const(d, ms)) => {
-                if c != d || ls.len() != ms.len() {
-                    return false;
-                }
-                let mut i = 0;
-                while i < ls.len() {
-                    if !level_eq(&ls[i], &ms[i]) {
-                        return false;
-                    }
-                    i += 1;
-                }
-                return true;
+        true
+    }
+
+    // (fun x => t) =?= s  by eta-expanding s
+    fn try_eta(&mut self, a: &E, b: &E) -> bool {
+        if !matches!(a.k, K::Lam(_, _)) || matches!(b.k, K::Lam(_, _)) {
+            return false;
+        }
+        let bt = match self.infer(b, true) {
+            Ok(t) => t,
+            Err(_) => return false,
+        };
+        let bt = self.whnf(&bt);
+        let d = match &bt.k {
+            K::Pi(d, _) => d.clone(),
+            _ => return false,
+        };
+        let eb = mk_lam(d, mk_app(b.clone(), mk_bvar(0)));
+        self.is_def_eq(a, &eb)
+    }
+
+    // t =?= mk s1 ... sn  where mk is a structure's constructor: compare t.i with si
+    fn try_eta_struct(&mut self, t: &E, s: &E) -> bool {
+        let ctor = match self.is_ctor_app(s) {
+            Some(c) => c,
+            None => return false,
+        };
+        let (ind, np, nf) = match &self.env.consts[ctor as usize].kind {
+            Kind::Ctor(ind, _, np, nf) => (*ind, *np, *nf),
+            _ => return false,
+        };
+        if self.is_struct(ind).is_none() {
+            return false;
+        }
+        let (_, sargs0) = spine(s);
+        if sargs0.len() > np + nf {
+            return false;
+        }
+        let tt = match self.infer(t, true) {
+            Ok(x) => x,
+            Err(_) => return false,
+        };
+        let mut st = match self.infer(s, true) {
+            Ok(x) => x,
+            Err(_) => return false,
+        };
+        if !self.is_def_eq(&tt, &st) {
+            return false;
+        }
+        // a partially applied constructor: compare both sides applied to fresh variables
+        let mut t = t.clone();
+        let mut s = s.clone();
+        while let K::Pi(d, b) = &st.k {
+            let x = self.new_fvar(d.clone());
+            let b = b.clone();
+            t = mk_app(t, mk_fvar(x));
+            s = mk_app(s, mk_fvar(x));
+            st = instantiate1(&b, &mk_fvar(x));
+        }
+        let (_, sargs) = spine(&s);
+        if sargs.len() != np + nf {
+            return false;
+        }
+        let mut i = np;
+        while i < sargs.len() {
+            let p = mk_proj(ind, (i - np) as u32, t.clone());
+            if !self.is_def_eq(&p, &sargs[i]) {
+                return false;
             }
-            (K::FVar(x), K::FVar(y)) => return x == y,
-            (K::Proj(s, i, x), K::Proj(t, j, y)) => {
-                if s == t && i == j && self.is_def_eq(x, y) {
-                    return true;
+            i += 1;
+        }
+        true
+    }
+
+    fn try_str_lit(&mut self, t: &E, s: &E) -> Option<bool> {
+        let lit = match &t.k {
+            K::Str(x) => x.clone(),
+            _ => return None,
+        };
+        match &s.k {
+            K::App(f, _) if matches!(&f.k, K::Const(c, _) if *c == self.env.string_of_list) => {}
+            _ => return None,
+        }
+        let x = self.str_lit_to_ctor(lit.as_str())?;
+        let w = self.whnf(&x);
+        Some(self.def_eq_core(&w, s))
+    }
+
+    // Two elements of a type with one constructor without fields are equal.
+    fn def_eq_unit_like(&mut self, a: &E, b: &E) -> bool {
+        let at = match self.infer(a, true) {
+            Ok(t) => t,
+            Err(_) => return false,
+        };
+        let at = self.whnf(&at);
+        let ind = match head_const(&at) {
+            Some(i) => i,
+            None => return false,
+        };
+        let ctor = match self.is_struct(ind) {
+            Some(iv) => iv.ctors[0],
+            None => return false,
+        };
+        if !matches!(self.env.consts[ctor as usize].kind, Kind::Ctor(_, _, _, 0)) {
+            return false;
+        }
+        let bt = match self.infer(b, true) {
+            Ok(t) => t,
+            Err(_) => return false,
+        };
+        self.def_eq_core(&at, &bt)
+    }
+
+    fn is_nat_zero(&self, e: &E) -> bool {
+        match &e.k {
+            K::Lit(n) => n.is_zero(),
+            K::Const(c, _) => *c == self.env.nat_zero,
+            _ => false,
+        }
+    }
+
+    fn nat_pred(&self, e: &E) -> Option<E> {
+        match &e.k {
+            K::Lit(n) if !n.is_zero() => Some(mk_lit(n.pred())),
+            K::App(f, a) if matches!(&f.k, K::Const(c, _) if *c == self.env.nat_succ) => Some(a.clone()),
+            _ => None,
+        }
+    }
+
+    fn def_eq_offset(&mut self, a: &E, b: &E) -> Option<bool> {
+        if self.is_nat_zero(a) && self.is_nat_zero(b) {
+            return Some(true);
+        }
+        let pa = self.nat_pred(a)?;
+        let pb = self.nat_pred(b)?;
+        Some(self.def_eq_core(&pa, &pb))
+    }
+
+    // `s.i args` that whnf_core can reduce (a projection out of a structure instance)
+    fn try_unfold_proj_app(&mut self, e: &E) -> Option<E> {
+        let mut cur = e;
+        while let K::App(f, _) = &cur.k {
+            cur = f;
+        }
+        if !matches!(cur.k, K::Proj(_, _, _)) {
+            return None;
+        }
+        let r = self.whnf_core(e, false);
+        if expr_eq(&r, e) {
+            None
+        } else {
+            Some(r)
+        }
+    }
+
+    // One lazy delta step: unfolds the side with the larger hint (both when equal), first trying the arguments when the
+    // heads are the same regular definition. Some(r) is a verdict; None means continue.
+    fn lazy_delta_step(&mut self, a: &mut E, b: &mut E) -> Option<Option<bool>> {
+        let ha = self.delta_hint(a);
+        let hb = self.delta_hint(b);
+        match (ha, hb) {
+            (None, None) => return Some(None),
+            (Some(_), None) => {
+                if let Some(nb) = self.try_unfold_proj_app(b) {
+                    *b = nb;
+                } else {
+                    let u = self.unfold(a)?;
+                    *a = self.whnf_core(&u, true);
                 }
             }
-            (K::App(_, _), K::App(_, _)) => {
-                let (fa, xa) = spine(a);
-                let (fb, xb) = spine(b);
-                if xa.len() == xb.len() && self.is_def_eq(&fa, &fb) {
-                    let mut ok = true;
-                    let mut i = 0;
-                    while i < xa.len() {
-                        if !self.is_def_eq(&xa[i], &xb[i]) {
-                            ok = false;
-                            break;
+            (None, Some(_)) => {
+                if let Some(na) = self.try_unfold_proj_app(a) {
+                    *a = na;
+                } else {
+                    let u = self.unfold(b)?;
+                    *b = self.whnf_core(&u, true);
+                }
+            }
+            (Some(x), Some(y)) => {
+                if x > y {
+                    let u = self.unfold(a)?;
+                    *a = self.whnf_core(&u, true);
+                } else if y > x {
+                    let u = self.unfold(b)?;
+                    *b = self.whnf_core(&u, true);
+                } else {
+                    if matches!(a.k, K::App(_, _)) && matches!(b.k, K::App(_, _)) && hint_is_regular(x) {
+                        let same = match (head_const(a), head_const(b)) {
+                            (Some(c), Some(d)) => c == d,
+                            _ => false,
+                        };
+                        if same {
+                            let k = pair_key(a, b);
+                            if !self.fail_cache.contains_key(&k) {
+                                let (fa, _) = spine(a);
+                                let (fb, _) = spine(b);
+                                let lv = match (&fa.k, &fb.k) {
+                                    (K::Const(_, ls), K::Const(_, ms)) => Tc::levels_eq(ls, ms),
+                                    _ => false,
+                                };
+                                if lv && self.def_eq_args(a, b) {
+                                    return Some(Some(true));
+                                }
+                                self.fail_cache.insert(k, ());
+                            }
                         }
-                        i += 1;
                     }
-                    if ok {
-                        return true;
-                    }
+                    let u = self.unfold(a)?;
+                    *a = self.whnf_core(&u, true);
+                    let v = self.unfold(b)?;
+                    *b = self.whnf_core(&v, true);
                 }
             }
-            _ => {}
         }
-        // eta: (fun x => f x) == f
-        if let K::Lam(d, _) = &a.k {
-            if !matches!(b.k, K::Lam(_, _)) {
-                let eb = mk_lam(d.clone(), mk_app(b.clone(), mk_bvar(0)));
-                return self.def_eq_binding(a, &eb);
+        self.quick(a, b).map(Some)
+    }
+
+    fn lazy_delta(&mut self, a: &mut E, b: &mut E) -> Option<bool> {
+        loop {
+            if let Some(r) = self.def_eq_offset(a, b) {
+                return Some(r);
+            }
+            if (!a.fv() && !b.fv()) || self.eager {
+                if let Ok(Some(x)) = self.reduce_nat_e(a) {
+                    return Some(self.def_eq_core(&x, b));
+                }
+                if let Ok(Some(y)) = self.reduce_nat_e(b) {
+                    return Some(self.def_eq_core(a, &y));
+                }
+            }
+            if let Some(v) = self.lazy_delta_step(a, b) {
+                return v;
             }
         }
-        if let K::Lam(d, _) = &b.k {
-            if !matches!(a.k, K::Lam(_, _)) {
-                let ea = mk_lam(d.clone(), mk_app(a.clone(), mk_bvar(0)));
-                return self.def_eq_binding(&ea, b);
+    }
+
+    // t.i =?= s.i : lazily unfold t and s, then compare the projections or the structures
+    fn lazy_delta_proj(&mut self, mut a: E, mut b: E, st: u32, i: usize) -> bool {
+        loop {
+            match self.lazy_delta_step(&mut a, &mut b) {
+                None => {}
+                Some(Some(true)) => return true,
+                Some(_) => {
+                    if let Some(x) = self.reduce_proj_core(&a, st, i) {
+                        if let Some(y) = self.reduce_proj_core(&b, st, i) {
+                            return self.def_eq_core(&x, &y);
+                        }
+                    }
+                    return self.def_eq_core(&a, &b);
+                }
             }
         }
-        false
     }
 }
 

@@ -18,6 +18,7 @@
 
 mod codegen;
 mod elab;
+mod inductive;
 mod interp;
 mod kernel;
 mod kparse;

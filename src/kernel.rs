@@ -1575,6 +1575,7 @@ impl Env {
 pub struct Tc<'a> {
     pub env: &'a Env,
     pub lctx: Vec<E>,
+    lets: HashMap<u32, E>, // the free variables bound by a `let`, with their values
     nlparams: u32,
     whnf_cache: KMap<E>,
     whnf_core_cache: KMap<E>,
@@ -1671,6 +1672,7 @@ impl<'a> Tc<'a> {
         Tc {
             env,
             lctx: Vec::new(),
+            lets: HashMap::new(),
             nlparams,
             whnf_cache: HashMap::default(),
             whnf_core_cache: HashMap::default(),
@@ -1826,6 +1828,16 @@ impl<'a> Tc<'a> {
     pub fn whnf_core(&mut self, e: &E, cheap_proj: bool) -> E {
         match &e.k {
             K::App(_, _) | K::Proj(_, _, _) | K::Let(_) => {}
+            K::FVar(i) => {
+                // ζ: a `let` variable stands for its value
+                return match self.lets.get(i) {
+                    Some(v) => {
+                        let v = v.clone();
+                        self.whnf_core(&v, cheap_proj)
+                    }
+                    None => e.clone(),
+                };
+            }
             _ => return e.clone(),
         }
         if !cheap_proj {
@@ -2217,9 +2229,10 @@ impl<'a> Tc<'a> {
 
     pub fn whnf(&mut self, e: &E) -> E {
         match &e.k {
-            K::Sort(_) | K::Pi(_, _) | K::Lam(_, _) | K::Lit(_) | K::Str(_) | K::Bytes(_) | K::FVar(_) | K::BVar(_) => {
+            K::Sort(_) | K::Pi(_, _) | K::Lam(_, _) | K::Lit(_) | K::Str(_) | K::Bytes(_) | K::BVar(_) => {
                 return e.clone()
             }
+            K::FVar(i) if !self.lets.contains_key(i) => return e.clone(),
             _ => {}
         }
         if let Some(r) = self.whnf_cache.get(&key(e)) {
@@ -2362,8 +2375,18 @@ impl<'a> Tc<'a> {
                         return Err("the `let` value does not have the declared type".to_string());
                     }
                 }
-                let body = instantiate1(b, v);
-                self.infer(&body, only)?
+                // As Lean's `infer_let`: the body is checked with the variable bound to its value in the local
+                // context, not with the value substituted, so arithmetic on it is not folded (`lazy_delta` folds
+                // closed terms only), and an expensive value is computed only if the body needs it.
+                let x = self.new_fvar(t.clone());
+                self.lets.insert(x, v.clone());
+                let r = self.infer(&instantiate1(b, &mk_fvar(x)), only)?;
+                let a = abstract_fvars(&r, &[x]);
+                if a.lbr() > 0 {
+                    mk_let(t.clone(), v.clone(), a)
+                } else {
+                    r
+                }
             }
         };
         if only {

@@ -46,6 +46,8 @@ jobs:
         run: rustc --edition 2021 -O --test src/main.rs -o lll-unit && ./lll-unit
       - name: Tests
         run: tests/run.sh "$PWD/lll"
+      - name: Native Nat arithmetic against Python's integers
+        run: python3 scripts/nat-diff.py "$PWD/lll" 3000
       - name: Tests with sanitizers on the native code
         run: LLL_TEST_CFLAGS="-fsanitize=address,undefined" tests/run.sh "$PWD/lll"
       - name: Tests with overflow checks and debug assertions
@@ -63,6 +65,32 @@ jobs:
         run: rustc --edition 2021 -O src/main.rs -o lll
       - name: Every good test accepted, every bad test rejected
         run: ARENA_JOBS=4 scripts/arena.sh lll # fetches the latest tests
+
+  fuzz:
+    name: Fuzzing, with Lean's checker as the oracle
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: rustc --edition 2021 -O src/main.rs -o lll
+      - name: Install Lean 4.38.0-rc1 (for leanchecker)
+        run: |
+          curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --no-modify-path --default-toolchain leanprover/lean4:v4.38.0-rc1
+          echo "ORACLE=$(~/.elan/bin/elan which leanchecker)" >> "$GITHUB_ENV"
+      - name: Fetch the arena (the seeds)
+        run: |
+          mkdir "$RUNNER_TEMP/arena" && curl -fsSL https://arena.lean-lang.org/lean-arena-tests.tar.gz | tar xz -C "$RUNNER_TEMP/arena"
+      - name: Mutants of every arena test, checked by lll and by leanchecker
+        # longer on the weekly run; any disagreement, crash or hang fails, and the mutants are kept as an artifact
+        run: |
+          secs=$([ "${{ github.event_name }}" = schedule ] && echo 3000 || echo 300)
+          JOBS=4 python3 scripts/fuzz.py "$PWD/lll" fuzz-out "$secs" "$RUNNER_TEMP/arena" tests/arena
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: fuzz-findings
+          path: fuzz-out
+          if-no-files-found: ignore
 
   perf:
     name: Performance against the base branch

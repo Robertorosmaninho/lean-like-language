@@ -46,7 +46,9 @@ The C tests need GMP (`libgmp-dev` on Debian/Ubuntu, `brew install gmp` on macOS
 |---|---|
 | Style | `scripts/lint.sh`: rustfmt, clippy with warnings as errors, no `unsafe`, license headers |
 | Tests (Linux, macOS) | unit tests; `tests/run.sh`; again with sanitizers on the generated C; again with overflow checks |
+| Tests: arithmetic | `scripts/nat-diff.py`: thousands of `Nat` equations checked against Python's integers, false ones rejected |
 | Lean Kernel Arena | every test of the latest [arena](https://arena.lean-lang.org) gets the expected verdict |
+| Fuzzing | `scripts/fuzz.py`: mutants of every arena test, each checked by lll and by Lean's `leanchecker`; any disagreement, crash or hang fails (5 minutes per change, 50 every week) |
 | Performance | `scripts/bench.sh` on the pull request and its base: no case may run 1 % more instructions (counted by valgrind, so the result does not depend on the machine's load) or take 10 % more memory |
 
 A regression the change needs (a soundness fix, say) is accepted by labeling the pull request

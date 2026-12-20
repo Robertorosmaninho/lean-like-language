@@ -28,5 +28,19 @@ for f in Example.lean big.lean c/*.lean; do
      "$tmp/t" >"$tmp/got" 2>&1 && cmp -s "$tmp/want" "$tmp/got"; then :; else echo "FAILED (native): $f"; fail=1; fi
 done
 check error "neg/big_false.lean (c)" "$lll" c neg/big_false.lean "$tmp/n.c"
+
+# Lean kernel exports (tests/export/Feat.lean says how feat.ndjson.gz is made): every declaration must check, and each
+# tampered copy must be rejected.
+gzip -dc export/feat.ndjson.gz >"$tmp/feat.ndjson"
+check ok "export/feat" "$lll" export "$tmp/feat.ndjson"
+tamper() { # sed-expression description
+  sed "$1" "$tmp/feat.ndjson" >"$tmp/bad.ndjson"
+  check error "export/feat ($2)" "$lll" export "$tmp/bad.ndjson"
+}
+tamper 's/"natVal":"55"/"natVal":"56"/' "fib 10 = 56"
+tamper 's/"natVal":"125"/"natVal":"126"/' "1000 >>> 3 = 126"
+tamper 's/"strVal":"hi"/"strVal":"ho"/' "string literal"
+tamper 's/"k":true/"k":false/' "recursor without K"
+tamper 's/"nfields":2/"nfields":3/' "recursor rule"
 [ $fail = 0 ] && echo "all tests passed"
 exit $fail

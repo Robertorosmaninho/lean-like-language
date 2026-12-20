@@ -12,12 +12,14 @@
 //        lll c FILE OUT.c               checks everything (with proofs, like `lean -c`) and emits C for `lllc`
 //        lll prelude                    only checks the prelude
 //        lll core FILE                  checks declarations in core syntax, after the prelude
+//        lll export FILE.ndjson         checks a Lean environment exported by `leanexport` (Lean's own declarations)
 //
 // The subset: `def` with parameters and equations (`| p, q => e`), `theorem name : a = b := by decide [+kernel]
 // | by rfl | rfl`, the types Nat, Bool, List T and IO Unit, `if`, `match`, `do` with `IO.println (toString e)`.
 
 mod codegen;
 mod elab;
+mod export;
 mod inductive;
 mod interp;
 mod kernel;
@@ -101,8 +103,15 @@ fn main() {
         return;
     }
     if args.len() < 3 {
-        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll prelude");
+        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll export FILE.ndjson | lll prelude");
         std::process::exit(2);
+    }
+    if args[1].as_str() == "export" {
+        match export::check_file(args[2].as_str()) {
+            Ok(n) => println!("ok: {} declarations checked", n),
+            Err(e) => fail(e),
+        }
+        return;
     }
     let src = match std::fs::read_to_string(args[2].as_str()) {
         Ok(s) => s,

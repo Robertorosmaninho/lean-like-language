@@ -1,0 +1,12 @@
+args [a, b c]
+ref 55
+ok 10
+finally
+caught: too big: 5
+finally
+state 20
+final 20
+ok: 5 error: odd 7
+loop 1000000
+via handle
+exit 3

@@ -73,22 +73,22 @@ of the same Lean release and by `lll export` (CPU time; peak memory):
 
 | Library (Lean release) | Declarations | `leanchecker` | lll | |
 |---|---|---|---|---|
-| `Init` (4.38.0-rc1) | 69,956 | 21.4 s, 0.47 GB | **10.6 s**, 0.81 GB | 2.0× faster |
-| `Std` (4.38.0-rc1) | 117,797 | 33.9 s, 0.74 GB | **17.8 s**, 1.6 GB | 1.9× faster |
-| All of Mathlib (4.38.0-rc1) | 838,926 | 656 s, 6.0 GB | **455 s**, 22.7 GB | 1.4× faster |
-| Anthropic's VP ≠ VNP ² (4.33.1) | 719,880 | 986 s, 10.4 GB | **478 s**, 21.3 GB | 2.1× faster |
+| `Init` (4.38.0-rc1) | 69,956 | 21.4 s, 0.47 GB | **10.6 s**, 0.47 GB | 2.0× faster |
+| `Std` (4.38.0-rc1) | 117,797 | 33.9 s, 0.74 GB | **17.4 s**, 0.77 GB | 1.9× faster |
+| All of Mathlib (4.38.0-rc1) | 838,926 | 656 s, 6.0 GB | **455 s**, 22.7 GB ³ | 1.4× faster |
+| Anthropic's VP ≠ VNP ² (4.33.1) | 719,880 | 986 s, 10.4 GB | **490 s**, 11.8 GB | 2.0× faster |
 
 `leanchecker --from-export` reads the same export as lll (Mathlib's comes through a pipe from `leanexport`, hence CPU
 time). ² [`anthropics/formal-math/vp-vnp`](https://github.com/anthropics/formal-math/tree/main/vp-vnp), a proof
 written by an internal Claude model: 324 files, 72,932 lines. Lean 4.33.1's `leanchecker --fresh Solution` replays
 everything the solution depends on from Lean's `.olean` files; lll checks the same environment exported with
 lean4export v4.33.0. Lean's own build of the project, elaboration included, takes 182 s on 32 threads (1,612 s of
-CPU). The closure of its five main theorems alone (63,236 declarations) takes lll 22 s, or 9.3 s with `-j 8`, and
+CPU). The closure of its five main theorems alone (63,236 declarations) takes lll 21 s and 0.75 GB, or 8.8 s and 5.9 GB with `-j 8`, and
 lll's axiom report agrees with Lean's `#print axioms`.
 
-lll uses 1.7–3.8× the memory of `leanchecker` here, being worked on: it keeps a second copy of every term that
-mentions a universe parameter (Lean names parameters, lll numbers them per declaration), and its nodes take 48
-bytes to Lean's 32.
+³ Measured before lll kept universe parameters by name: that halved its memory on the other rows (Init 0.81 GB,
+Std 1.6 GB, VP ≠ VNP 21.3 GB before) at the same speed; Mathlib was not measured again, its build no longer fitting
+on the machine's disk. lll's nodes take 48 bytes to Lean's 32, which is most of what remains.
 
 **The Lean Kernel Arena** (444 tests, Lean 4.38.0-rc1, same machine): lll answers all 444 as expected, Lean's
 `leanchecker` 443 (it accepts `bad-prelude/nat-add-native`: by design it trusts the prelude's `Nat` operations). On

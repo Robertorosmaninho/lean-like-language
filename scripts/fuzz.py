@@ -16,10 +16,12 @@ also checked by `leanchecker --from-export`, and every disagreement is saved:
   crash         lll exited otherwise
   hang          lll ran past the timeout, and Lean did not (or there is no oracle)
 
-Exits 1 if any was found. Two kinds of mutants are left out, where the checkers differ by design:
+Exits 1 if any was found. Some mutants are left out, where the checkers differ by design:
 
 - Renaming a constant Lean's kernel knows by name (`Nat.add`, `Bool.true`, `Eq`...): Lean keeps computing with the
   name, so it rejects a consistent renaming of `Bool`; lll certifies those definitions by what they are.
+- The meta line, which Lean ignores and lll reads for the format version; and the order of declarations, which Lean
+  replays in the order of their dependencies and lll in file order (as `lean4export` writes them).
 - A mutant on which lll says it unfolds a `Nat` operation that is not the standard definition, and runs out of time:
   lll does not compute natively with a definition it cannot certify, where Lean trusts the name.
 """
@@ -105,8 +107,8 @@ def mutate(lines, names, r):
     damage = False
     for _ in range(r.randint(1, 3)):
         op, i = r.random(), r.randrange(len(lines))
-        if names.get(lines[i].get('in')) in KNOWN:
-            continue
+        if names.get(lines[i].get('in')) in KNOWN or 'meta' in lines[i]:
+            continue  # the meta line: Lean ignores it, lll needs its format version
         if op < 0.55:
             fs = list(leaves(lines[i]))
             if not fs:
@@ -121,6 +123,8 @@ def mutate(lines, names, r):
             put(lines[i], path, nv)
         elif op < 0.65:
             j = r.randrange(len(lines))
+            if not ({'in', 'il', 'ie'} & set(lines[i]) and {'in', 'il', 'ie'} & set(lines[j])):
+                continue  # lll checks declarations in file order, Lean's replay in the order of their dependencies
             lines[i], lines[j] = lines[j], lines[i]
         elif op < 0.72:
             del lines[i]

@@ -13,6 +13,7 @@
 
 use crate::kernel::*;
 use crate::nat::Nat;
+use std::borrow::Cow;
 use std::collections::HashMap;
 use std::rc::Rc;
 
@@ -24,8 +25,86 @@ enum Json {
     Num(u64),
     Str(String),
     Arr(Vec<Json>),
-    Obj(Vec<(String, Json)>),
+    Obj(Vec<(Cow<'static, str>, Json)>),
 }
+
+// The keys of the format, most frequent first: an object key that is one of them is not allocated.
+const KEYS: &[&str] = &[
+    "ie",
+    "app",
+    "arg",
+    "fn",
+    "forallE",
+    "lam",
+    "binderInfo",
+    "body",
+    "name",
+    "type",
+    "const",
+    "us",
+    "bvar",
+    "sort",
+    "in",
+    "str",
+    "pre",
+    "il",
+    "succ",
+    "max",
+    "imax",
+    "param",
+    "num",
+    "i",
+    "letE",
+    "value",
+    "nondep",
+    "proj",
+    "typeName",
+    "idx",
+    "struct",
+    "natVal",
+    "strVal",
+    "byteArrayVal",
+    "mdata",
+    "expr",
+    "data",
+    "levelParams",
+    "all",
+    "isUnsafe",
+    "def",
+    "thm",
+    "axiom",
+    "opaque",
+    "hints",
+    "safety",
+    "regular",
+    "quot",
+    "kind",
+    "inductive",
+    "types",
+    "ctors",
+    "recs",
+    "isRec",
+    "isReflexive",
+    "numIndices",
+    "numNested",
+    "numParams",
+    "isImpredicative",
+    "isK",
+    "hasProjections",
+    "hasEta",
+    "hasLargeElim",
+    "cidx",
+    "induct",
+    "numFields",
+    "k",
+    "numMinors",
+    "numMotives",
+    "rules",
+    "ctor",
+    "nfields",
+    "rhs",
+    "meta",
+];
 
 struct Lexer<'a> {
     s: &'a [u8],
@@ -133,6 +212,24 @@ impl Lexer<'_> {
         }
     }
 
+    // An object key: one of the format's without allocating, or another one as read.
+    fn key(&mut self) -> Result<Cow<'static, str>, String> {
+        self.ws();
+        let start = self.i + 1;
+        if self.i < self.s.len() && self.s[self.i] == b'"' {
+            if let Some(n) = self.s[start..].iter().position(|&c| c == b'"' || c == b'\\') {
+                let k = &self.s[start..start + n];
+                if self.s[start + n] == b'"' {
+                    if let Some(w) = KEYS.iter().find(|w| w.as_bytes() == k) {
+                        self.i = start + n + 1;
+                        return Ok(Cow::Borrowed(w));
+                    }
+                }
+            }
+        }
+        Ok(Cow::Owned(self.string()?))
+    }
+
     fn value(&mut self) -> Result<Json, String> {
         self.ws();
         if self.i >= self.s.len() {
@@ -141,14 +238,14 @@ impl Lexer<'_> {
         match self.s[self.i] {
             b'{' => {
                 self.i += 1;
-                let mut v: Vec<(String, Json)> = Vec::new();
+                let mut v: Vec<(Cow<'static, str>, Json)> = Vec::new();
                 self.ws();
                 if self.i < self.s.len() && self.s[self.i] == b'}' {
                     self.i += 1;
                     return Ok(Json::Obj(v));
                 }
                 loop {
-                    let k = self.string()?;
+                    let k = self.key()?;
                     self.eat(b':')?;
                     let x = self.value()?;
                     v.push((k, x));
@@ -194,6 +291,7 @@ impl Lexer<'_> {
                 Ok(Json::Null)
             }
             b'0'..=b'9' => {
+                let start = self.i;
                 let mut v: u64 = 0;
                 while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
                     v = match v.checked_mul(10).and_then(|x| x.checked_add((self.s[self.i] - b'0') as u64)) {
@@ -201,6 +299,9 @@ impl Lexer<'_> {
                         None => return Err("JSON: number too large".to_string()),
                     };
                     self.i += 1;
+                }
+                if self.s[start] == b'0' && self.i > start + 1 {
+                    return Err("JSON: a number with a leading zero".to_string());
                 }
                 Ok(Json::Num(v))
             }
@@ -224,7 +325,7 @@ impl Json {
         match self {
             Json::Obj(v) => {
                 for (key, x) in v {
-                    if key.as_str() == k {
+                    if key == k {
                         return Some(x);
                     }
                 }
@@ -353,11 +454,145 @@ fn is_unsafe(x: &Json) -> bool {
     matches!(x.get("isUnsafe"), Some(Json::Bool(true)))
 }
 
+// Every record has exactly the keys of its kind, as for Lean's reader: none missing, unknown or repeated.
+fn keys(x: &Json, want: &[&str]) -> Result<(), String> {
+    let v = match x {
+        Json::Obj(v) => v,
+        _ => return Err("expected a JSON object".to_string()),
+    };
+    // the exporter writes the keys in order: then one comparison each
+    if v.len() == want.len() && v.iter().zip(want).all(|((k, _), w)| k == w) {
+        return Ok(());
+    }
+    for (i, (k, _)) in v.iter().enumerate() {
+        if !want.contains(&k.as_ref()) {
+            return Err(format!("unknown key `{}`", k));
+        }
+        if v[..i].iter().any(|(k2, _)| k2 == k) {
+            return Err(format!("duplicate key `{}`", k));
+        }
+    }
+    if v.len() != want.len() {
+        return Err(format!("missing key: a record with {} needs all of them", want.join(", ")));
+    }
+    Ok(())
+}
+
+#[inline]
+// The values of exactly these keys, in this order (the exporter's, so usually read in place).
+fn fields<'a, const N: usize>(x: &'a Json, want: &[&str; N]) -> Result<[&'a Json; N], String> {
+    if let Json::Obj(v) = x {
+        if v.len() == N && v.iter().zip(want).all(|((k, _), w)| k == w) {
+            return Ok(std::array::from_fn(|i| &v[i].1));
+        }
+    }
+    keys(x, want)?;
+    Ok(std::array::from_fn(|i| x.get(want[i]).unwrap()))
+}
+
+#[inline]
+fn nat(x: &Json) -> Result<u32, String> {
+    match x {
+        Json::Num(n) if *n <= u32::MAX as u64 => Ok(*n as u32),
+        _ => Err("expected a number (an index)".to_string()),
+    }
+}
+
+#[inline]
+// A table line: its index key and exactly one other, whose name and value are returned.
+fn payload<'a>(j: &'a Json, index: &str) -> Result<(&'a str, &'a Json), String> {
+    match j {
+        Json::Obj(v) if v.len() == 2 => match v.iter().find(|(k, _)| k != index) {
+            Some((k, x)) => Ok((k.as_ref(), x)),
+            None => Err(format!("duplicate key `{}`", index)),
+        },
+        _ => Err(format!("a `{}` line has its index and one other key", index)),
+    }
+}
+
+fn bools(x: &Json, ks: &[&str]) -> Result<(), String> {
+    for k in ks {
+        x.bool_(k)?;
+    }
+    Ok(())
+}
+
+const AXIOM: &[&str] = &["isUnsafe", "levelParams", "name", "type"];
+const DEF: &[&str] = &["all", "hints", "levelParams", "name", "safety", "type", "value"];
+const THM: &[&str] = &["all", "levelParams", "name", "type", "value"];
+const OPAQUE: &[&str] = &["all", "isUnsafe", "levelParams", "name", "type", "value"];
+const QUOT: &[&str] = &["kind", "levelParams", "name", "type"];
+const TYPE_31: &[&str] = &[
+    "all",
+    "ctors",
+    "isRec",
+    "isReflexive",
+    "isUnsafe",
+    "levelParams",
+    "name",
+    "numIndices",
+    "numNested",
+    "numParams",
+    "type",
+];
+const TYPE_32: &[&str] = &[
+    "all",
+    "ctors",
+    "hasEta",
+    "hasLargeElim",
+    "hasProjections",
+    "isImpredicative",
+    "isK",
+    "isRec",
+    "isUnsafe",
+    "levelParams",
+    "name",
+    "numIndices",
+    "numNested",
+    "numParams",
+    "type",
+];
+const CTOR: &[&str] = &["cidx", "induct", "isUnsafe", "levelParams", "name", "numFields", "numParams", "type"];
+const REC: &[&str] = &[
+    "all",
+    "isUnsafe",
+    "k",
+    "levelParams",
+    "name",
+    "numIndices",
+    "numMinors",
+    "numMotives",
+    "numParams",
+    "rules",
+    "type",
+];
+
 impl Loader {
     fn name(&self, i: usize) -> Result<&str, String> {
         match self.names.get(i) {
             Some(s) => Ok(s.as_str()),
             None => Err(format!("unknown name #{}", i)),
+        }
+    }
+
+    // The names a list field refers to (the `all` of a declaration).
+    fn names_of(&self, x: &Json, k: &str) -> Result<Vec<String>, String> {
+        let mut v = Vec::new();
+        for n in x.nums(k)? {
+            v.push(self.name(n)?.to_string());
+        }
+        Ok(v)
+    }
+
+    // A binder's name and annotation: lll keeps neither, but Lean's reader checks both.
+    fn binder(&self, name: &Json, info: Option<&Json>) -> Result<(), String> {
+        self.name(nat(name)? as usize)?;
+        match info {
+            Some(Json::Str(s)) if !matches!(s.as_str(), "default" | "implicit" | "strictImplicit" | "instImplicit") => {
+                Err("unknown binderInfo".to_string())
+            }
+            Some(Json::Str(_)) | None => Ok(()),
+            Some(_) => Err("unknown binderInfo".to_string()),
         }
     }
 
@@ -451,6 +686,7 @@ impl Loader {
         // The format version decides which kernel's rules apply, so it must be stated first, and be one lll knows:
         // never guessed (an export claiming an older format is checked with all of that older kernel's rules)
         if let Some(m) = j.get("meta") {
+            keys(j, &["meta"])?;
             if self.format_read {
                 return Err("a second meta line".to_string());
             }
@@ -461,12 +697,12 @@ impl Loader {
             };
             let parts: Vec<Option<u64>> = v.split('.').map(|x| x.parse::<u64>().ok()).collect();
             return match parts.as_slice() {
-                [Some(3), Some(minor), Some(_)] if *minor <= 2 => {
+                [Some(3), Some(minor), Some(_)] if (1..=2).contains(minor) => {
                     // format 3.2.0 is Lean 4.38's kernel: inductive flags and the other changes (`Env::renovated`)
                     self.env.renovated = *minor >= 2;
                     Ok(())
                 }
-                _ => Err(format!("export format {} is not supported (lll reads formats 3.0 to 3.2)", v)),
+                _ => Err(format!("export format {} is not supported (lll reads formats 3.1 and 3.2)", v)),
             };
         }
         if !self.format_read {
@@ -475,6 +711,11 @@ impl Loader {
         if let Some(Json::Num(i)) = j.get("in") {
             if *i as usize != self.names.len() {
                 return Err(format!("name #{} out of order", i));
+            }
+            match payload(j, "in")? {
+                ("str", x) => keys(x, &["pre", "str"])?,
+                ("num", x) => keys(x, &["i", "pre"])?,
+                (k, _) => return Err(format!("unknown key `{}`", k)),
             }
             let s = if let Some(x) = j.get("str") {
                 let pre = x.idx("pre")?;
@@ -501,6 +742,7 @@ impl Loader {
             if *i as usize != self.levels.len() {
                 return Err(format!("level #{} out of order", i));
             }
+            payload(j, "il")?;
             let l = if let Some(Json::Num(a)) = j.get("succ") {
                 lsucc(&self.level(*a as usize)?)
             } else if let Some(Json::Arr(v)) = j.get("max") {
@@ -533,65 +775,88 @@ impl Loader {
             if *i as usize != self.built.len() {
                 return Err(format!("term #{} out of order", i));
             }
-            let u = |x: usize| x as u32;
-            let r = if let Some(Json::Num(b)) = j.get("bvar") {
-                if *b > u32::MAX as u64 / 2 {
-                    return Err("bound variable index too large".to_string());
-                }
-                Raw::BVar(*b as u32)
-            } else if let Some(Json::Num(l)) = j.get("sort") {
-                Raw::Sort(*l as u32)
-            } else if let Some(x) = j.get("const") {
-                let ls = x.nums("us")?;
-                let mut v = Vec::with_capacity(ls.len());
-                for l in ls {
-                    v.push(u(l));
-                }
-                Raw::Const(u(x.idx("name")?), v)
-            } else if let Some(x) = j.get("app") {
-                Raw::App(u(x.idx("fn")?), u(x.idx("arg")?))
-            } else if let Some(x) = j.get("lam") {
-                Raw::Lam(u(x.idx("type")?), u(x.idx("body")?))
-            } else if let Some(x) = j.get("forallE") {
-                Raw::Pi(u(x.idx("type")?), u(x.idx("body")?))
-            } else if let Some(x) = j.get("letE") {
-                Raw::Let(u(x.idx("type")?), u(x.idx("value")?), u(x.idx("body")?))
-            } else if let Some(x) = j.get("proj") {
-                let f = x.num("idx")?;
-                if f > u32::MAX as u64 {
-                    return Err("projection index too large".to_string());
-                }
-                Raw::Proj(u(x.idx("typeName")?), f as u32, u(x.idx("struct")?))
-            } else if let Some(Json::Str(s)) = j.get("natVal") {
-                if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
-                    return Err("malformed natural number literal".to_string());
-                }
-                Raw::Nat(Nat::from_decimal(s.as_str()))
-            } else if let Some(Json::Str(s)) = j.get("strVal") {
-                Raw::Str(Rc::new(s.clone()))
-            } else if let Some(Json::Str(s)) = j.get("byteArrayVal") {
-                // lowercase hexadecimal, two digits per byte
-                let h = s.as_bytes();
-                let digit = |c: u8| match c {
-                    b'0'..=b'9' => Some(c - b'0'),
-                    b'a'..=b'f' => Some(c - b'a' + 10),
-                    _ => None,
-                };
-                if h.len() % 2 != 0 {
-                    return Err("malformed byte array literal".to_string());
-                }
-                let mut v = Vec::with_capacity(h.len() / 2);
-                for p in h.chunks(2) {
-                    match (digit(p[0]), digit(p[1])) {
-                        (Some(a), Some(b)) => v.push(a * 16 + b),
-                        _ => return Err("malformed byte array literal".to_string()),
+            let level = |l: &Json| match l {
+                Json::Num(l) if (*l as usize) < self.levels.len() => Ok(*l as u32),
+                _ => Err("unknown level".to_string()),
+            };
+            let r = match payload(j, "ie")? {
+                ("bvar", Json::Num(b)) => {
+                    if *b > u32::MAX as u64 / 2 {
+                        return Err("bound variable index too large".to_string());
                     }
+                    Raw::BVar(*b as u32)
                 }
-                Raw::Bytes(Rc::new(v))
-            } else if let Some(x) = j.get("mdata") {
-                Raw::MData(u(x.idx("expr")?))
-            } else {
-                return Err("unknown term".to_string());
+                ("sort", l) => Raw::Sort(level(l)?),
+                ("const", x) => {
+                    let [n, us] = fields(x, &["name", "us"])?;
+                    let n = nat(n)?;
+                    self.name(n as usize)?;
+                    let us = match us {
+                        Json::Arr(v) => v.iter().map(level).collect::<Result<Vec<u32>, String>>()?,
+                        _ => return Err("field `us` is not a list".to_string()),
+                    };
+                    Raw::Const(n, us)
+                }
+                ("app", x) => {
+                    let [a, f] = fields(x, &["arg", "fn"])?;
+                    Raw::App(nat(f)?, nat(a)?)
+                }
+                ("lam", x) => {
+                    let [i, b, n, t] = fields(x, &["binderInfo", "body", "name", "type"])?;
+                    self.binder(n, Some(i))?;
+                    Raw::Lam(nat(t)?, nat(b)?)
+                }
+                ("forallE", x) => {
+                    let [i, b, n, t] = fields(x, &["binderInfo", "body", "name", "type"])?;
+                    self.binder(n, Some(i))?;
+                    Raw::Pi(nat(t)?, nat(b)?)
+                }
+                ("letE", x) => {
+                    let [b, n, d, t, v] = fields(x, &["body", "name", "nondep", "type", "value"])?;
+                    self.binder(n, None)?;
+                    if !matches!(d, Json::Bool(_)) {
+                        return Err("field `nondep` is not a boolean".to_string());
+                    }
+                    Raw::Let(nat(t)?, nat(v)?, nat(b)?)
+                }
+                ("proj", x) => {
+                    let [f, e, n] = fields(x, &["idx", "struct", "typeName"])?;
+                    let n = nat(n)?;
+                    self.name(n as usize)?;
+                    Raw::Proj(n, nat(f)?, nat(e)?)
+                }
+                ("natVal", Json::Str(s)) => {
+                    if s.is_empty() || !s.bytes().all(|c| c.is_ascii_digit()) {
+                        return Err("malformed natural number literal".to_string());
+                    }
+                    Raw::Nat(Nat::from_decimal(s.as_str()))
+                }
+                ("strVal", Json::Str(s)) => Raw::Str(Rc::new(s.clone())),
+                ("byteArrayVal", Json::Str(s)) => {
+                    // lowercase hexadecimal, two digits per byte
+                    let h = s.as_bytes();
+                    let digit = |c: u8| match c {
+                        b'0'..=b'9' => Some(c - b'0'),
+                        b'a'..=b'f' => Some(c - b'a' + 10),
+                        _ => None,
+                    };
+                    if h.len() % 2 != 0 {
+                        return Err("malformed byte array literal".to_string());
+                    }
+                    let mut v = Vec::with_capacity(h.len() / 2);
+                    for p in h.chunks(2) {
+                        match (digit(p[0]), digit(p[1])) {
+                            (Some(a), Some(b)) => v.push(a * 16 + b),
+                            _ => return Err("malformed byte array literal".to_string()),
+                        }
+                    }
+                    Raw::Bytes(Rc::new(v))
+                }
+                ("mdata", x) => {
+                    let [_, e] = fields(x, &["data", "expr"])?;
+                    Raw::MData(nat(e)?)
+                }
+                _ => return Err("unknown term".to_string()),
             };
             for k in kids(&r) {
                 if k as usize >= self.built.len() {
@@ -627,6 +892,9 @@ impl Loader {
                     eprintln!("{} {}", kind, n);
                 }
             }
+        }
+        if !matches!(j, Json::Obj(v) if v.len() == 1) {
+            return Err("a declaration line has exactly one key".to_string());
         }
         if let Some(x) = j.get("axiom") {
             return self.axiom(x);
@@ -673,6 +941,8 @@ impl Loader {
     }
 
     fn axiom(&mut self, x: &Json) -> Result<(), String> {
+        keys(x, AXIOM)?;
+        bools(x, &["isUnsafe"])?;
         let name = self.name(x.idx("name")?)?.to_string();
         let (lps, ps) = self.lparams(x)?;
         let ty = self.expr(x.idx("type")?)?;
@@ -689,6 +959,8 @@ impl Loader {
     }
 
     fn defn(&mut self, x: &Json) -> Result<(), String> {
+        keys(x, DEF)?;
+        self.names_of(x, "all")?;
         let name = self.name(x.idx("name")?)?.to_string();
         let safety = match x.str_("safety")? {
             "safe" => Safety::Safe,
@@ -803,6 +1075,7 @@ impl Loader {
         Ok(match x.field("hints")? {
             Json::Str(s) if s.as_str() == "opaque" => HINT_OPAQUE,
             Json::Str(s) if s.as_str() == "abbrev" => HINT_ABBREV,
+            h if keys(h, &["regular"]).is_err() => return Err(format!("`{}`: malformed reducibility hints", name)),
             h => match h.get("regular") {
                 Some(Json::Num(n)) => hint_regular(if *n > u32::MAX as u64 { u32::MAX } else { *n as u32 }),
                 _ => return Err(format!("`{}`: malformed reducibility hints", name)),
@@ -813,6 +1086,13 @@ impl Loader {
     // theorem (1) or opaque (2)
     // An unsafe opaque is checked as a safe one, as in Lean (`add_opaque`); safe declarations may not use it.
     fn value(&mut self, x: &Json, what: u32) -> Result<(), String> {
+        if what == 1 {
+            keys(x, THM)?;
+        } else {
+            keys(x, OPAQUE)?;
+            bools(x, &["isUnsafe"])?;
+        }
+        self.names_of(x, "all")?;
         let name = self.name(x.idx("name")?)?.to_string();
         if what == 1 && is_unsafe(x) {
             return Err(format!("`{}`: a theorem cannot be unsafe", name));
@@ -842,16 +1122,24 @@ impl Loader {
     }
 
     fn quot(&mut self, x: &Json) -> Result<(), String> {
+        keys(x, QUOT)?;
         let name = self.name(x.idx("name")?)?.to_string();
+        let kind = match x.str_("kind")? {
+            "type" => QUOT_TYPE,
+            "ctor" => QUOT_MK,
+            "lift" => QUOT_LIFT,
+            "ind" => QUOT_IND,
+            k => return Err(format!("`{}`: unknown quotient kind `{}`", name, k)),
+        };
         self.env.add_quot()?;
-        let (_, ps) = self.lparams(x)?;
+        let (lnames, ps) = self.lparams(x)?;
         let ty = self.term(x.idx("type")?, &ps, &name)?;
         let id = match self.env.find(name.as_str()) {
             Some(i) => i,
             None => return Err(format!("`{}` is not part of the quotient", name)),
         };
         let c = &self.env.consts[id as usize];
-        if !matches!(c.kind, Kind::Quot(_)) || c.lparams.len() != ps.len() || !expr_eq(&c.ty, &ty) {
+        if !matches!(c.kind, Kind::Quot(k) if k == kind) || c.lparams != lnames || !expr_eq(&c.ty, &ty) {
             return Err(format!("`{}`: the exported type differs from the kernel's quotient", name));
         }
         self.decls += 1;
@@ -859,9 +1147,29 @@ impl Loader {
     }
 
     fn inductive(&mut self, x: &Json) -> Result<(), String> {
+        keys(x, &["ctors", "recs", "types"])?;
         let types = x.arr("types")?;
         let ctors = x.arr("ctors")?;
         let recs = x.arr("recs")?;
+        let type_keys = if self.env.renovated { TYPE_32 } else { TYPE_31 };
+        for t in types {
+            keys(t, type_keys)?;
+            bools(t, &["isUnsafe"])?;
+            if !self.env.renovated {
+                bools(t, &["isReflexive"])?;
+            }
+        }
+        for c in ctors {
+            keys(c, CTOR)?;
+            bools(c, &["isUnsafe"])?;
+        }
+        for r in recs {
+            keys(r, REC)?;
+            bools(r, &["isUnsafe"])?;
+            for rule in r.arr("rules")? {
+                keys(rule, &["ctor", "nfields", "rhs"])?;
+            }
+        }
         if types.is_empty() {
             return Err("empty inductive block".to_string());
         }
@@ -908,6 +1216,16 @@ impl Loader {
             }
             self.env.reserve(n.as_str(), lps.to_vec(), placeholder.clone())?;
         }
+        // every member names the block, in order, as its mutual block (`all`)
+        let mut block: Vec<String> = Vec::new();
+        for t in types {
+            block.push(self.name(t.idx("name")?)?.to_string());
+        }
+        for t in types {
+            if self.names_of(t, "all")? != block {
+                return Err("the `all` field of a type is not its block".to_string());
+            }
+        }
         let mut ctor_names: Vec<Vec<String>> = Vec::new();
         for t in types {
             let mut v = Vec::new();
@@ -933,13 +1251,16 @@ impl Loader {
             by_name.insert(self.name(c.idx("name")?)?.to_string(), c);
         }
         let mut ctys: Vec<Vec<E>> = Vec::new();
-        for names in &ctor_names {
+        for (owner, names) in block.iter().zip(&ctor_names) {
             let mut v = Vec::new();
             for n in names {
                 let c = match by_name.get(n) {
                     Some(c) => *c,
                     None => return Err(format!("constructor `{}` is missing", n)),
                 };
+                if self.name(c.idx("induct")?)? != owner {
+                    return Err(format!("constructor `{}` names another type", n));
+                }
                 let (l2, _) = self.lparams(c)?;
                 if l2 != lps {
                     return Err(format!("constructor `{}` has other universes", n));
@@ -978,7 +1299,6 @@ impl Loader {
                     if iv.nindices != t.idx("numIndices")?
                         || iv.is_rec != t.bool_("isRec")?
                         || iv.nnested != t.idx("numNested")?
-                        || iv.all.len() != t.nums("all")?.len()
                     {
                         return Err(format!(
                             "`{}`: the kernel's view of the type differs from the export",
@@ -1018,8 +1338,8 @@ impl Loader {
                 None => return Err(format!("recursor `{}` was not generated by the kernel", n)),
             };
             let (rlps, rps) = self.lparams(r)?;
-            if rlps.len() != self.env.consts[id as usize].lparams.len() {
-                return Err(format!("recursor `{}` has other universes", n));
+            if rlps != self.env.consts[id as usize].lparams || self.names_of(r, "all")? != block {
+                return Err(format!("recursor `{}` differs from the export", n));
             }
             let ty = self.term(r.idx("type")?, &rps, &n)?;
             let mut rules: Vec<(u32, usize, E)> = Vec::new();
@@ -1051,8 +1371,7 @@ impl Loader {
             if !same_shape {
                 return Err(format!("recursor `{}` differs from the export", n));
             }
-            let nl = rlps.len() as u32;
-            if !self.same(&kty, &ty, nl) {
+            if !expr_eq(&kty, &ty) {
                 return Err(format!("the type of recursor `{}` differs from the export", n));
             }
             let mut i = 0;
@@ -1061,7 +1380,7 @@ impl Loader {
                     Kind::Rec(rv) => rv.rules[i].rhs.clone(),
                     _ => return Err("internal error".to_string()),
                 };
-                if !self.same(&mine, &rules[i].2, nl) {
+                if !expr_eq(&mine, &rules[i].2) {
                     return Err(format!("a computation rule of recursor `{}` differs from the export", n));
                 }
                 i += 1;
@@ -1069,15 +1388,6 @@ impl Loader {
         }
         self.decls += types.len() + ctors.len() + recs.len();
         Ok(())
-    }
-
-    // The kernel's own term against the exported one: syntactically, or else definitionally.
-    fn same(&self, mine: &E, theirs: &E, nl: u32) -> bool {
-        if expr_eq(mine, theirs) {
-            return true;
-        }
-        let mut tc = Tc::new(&self.env, nl);
-        tc.is_def_eq(mine, theirs)
     }
 }
 

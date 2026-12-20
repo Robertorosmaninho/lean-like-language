@@ -68,6 +68,17 @@ tamper 's/"k":true/"k":false/' "recursor without K"
 tamper 's/"nfields":2/"nfields":3/' "recursor rule"
 tamper 's/"levelParams":\[6\],"name":27,/"levelParams":[],"name":27,/' "definition with an undeclared universe"
 tamper 's/"levelParams":\[6,32\],"name":433,/"levelParams":[6],"name":433,/' "theorem with an undeclared universe"
+# what Lean's reader and replay refuse though lll would not need it: records with other keys, binder annotations,
+# the redundant fields of inductive blocks and the names of the universes of recursors and quotients
+tamper '9s/"binderInfo":"default"/"binderInfo":"sloppy"/' "unknown binderInfo"
+tamper '9s/"binderInfo":"default",//' "binder without binderInfo"
+tamper '3258s/"nondep":false/"nondep":false,"extra":0/' "unknown key"
+tamper '51s/"induct":1,/"induct":2,/' "constructor of another type"
+tamper '1468s/"kind":"ctor"/"kind":"lift"/' "quotient constant of another kind"
+tamper 's/"in":6,"str":{"pre":0,"str":"u"}/"in":6,"str":{"pre":0,"str":"uu"}/' "universe of a recursor renamed"
+tamper 's/"app":{"arg":1,"fn"/"app":{"arg":01,"fn"/' "number with a leading zero"
+tamper 's/"app":{"arg":1,"fn"/"app":{"arg":4294967297,"fn"/' "term index past 32 bits"
+tamper 's/"sort":1}/"sort":4294967297}/' "level index past 32 bits"
 # unsafe declarations (export/Unsafe.lean): accepted as unsafe; as safe ones, not (self-reference, negative occurrence)
 gzip -dc export/unsafe.ndjson.gz >"$tmp/feat.ndjson"
 check ok "export/unsafe" "$lll" export "$tmp/feat.ndjson"

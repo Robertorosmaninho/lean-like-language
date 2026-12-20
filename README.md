@@ -73,7 +73,7 @@ lll export init.ndjson -j 8                                        # proofs on 8
 lll export init.ndjson --axioms Nat.add_comm                       # the axioms a theorem depends on
 ```
 
-lll reads exports of Lean 4.33 to 4.38. The proved binary is built with Bazel and Rattle on Linux x86-64:
+lll reads exports of Lean 4.33 to 4.38, tested up to 4.38.0-rc2. The proved binary is built with Bazel and Rattle on Linux x86-64:
 `bazel build //:lll`, with Rattle cloned next to this repository.
 
 ## Why should you trust it?
@@ -88,9 +88,9 @@ A proof checker is only as good as its "no".
   kernel. Native `Nat` arithmetic is used only for definitions certified to be the real operations.
 - **Every rule has a test that must fail.** False theorems, ill-typed terms, tampered exports and the arena's bad
   tests must all be rejected, on every change, by [CI](.github/workflows/ci.yml).
-- **Fuzzed against Lean's own checker.** Tens of thousands of mutated exports, each checked by lll and by Lean's
-  `leanchecker`, give the same verdict, apart from four documented differences where lll is the more careful. Native
-  arithmetic is checked against Python's integers up to 40,000 bits.
+- **Fuzzed against Lean's own checker.** Over 100,000 mutated exports, each checked by lll and by Lean's
+  `leanchecker`: none that lll accepts and Lean rejects, and every other disagreement is a documented difference
+  by design. Native arithmetic is checked against Python's integers up to 40,000 bits.
 - **A binary proved memory-safe**, end to end, by Rattle.
 
 How all of this is tested, what it found, and what is not proven: **[VERIFICATION.md](VERIFICATION.md)**.

@@ -298,7 +298,11 @@ impl<'a> Machine<'a> {
                         St::Ret(v)
                     }
                     Ts::Todo(t, env) => {
-                        self.stack.push(Frame::Update(th));
+                        // a thunk nothing else refers to is never read again: no update, and it is freed now (a
+                        // chain of thunks each forcing the next, as Church encodings make, keeps no frame per link)
+                        if Rc::strong_count(&th) > 1 {
+                            self.stack.push(Frame::Update(th));
+                        }
                         St::Eval(t, env)
                     }
                     Ts::Const(c, ls) => {

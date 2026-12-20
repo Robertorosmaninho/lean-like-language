@@ -296,17 +296,24 @@ impl Machine<'_> {
         loop {
             st = match st {
                 St::Eval(t, env) => self.step(&t, &env)?,
+                // a thunk nothing else refers to is never read again: taken apart, with no update (a chain of thunks
+                // each forcing the next, as Church encodings make, then keeps no frame per link)
+                St::Force(th) if Rc::strong_count(&th) == 1 => match Rc::try_unwrap(th) {
+                    Ok(cell) => match cell.into_inner() {
+                        Ts::Done(v) => St::Ret(v),
+                        Ts::Todo(t, env) => St::Eval(t, env),
+                        Ts::Const(c, ls) => self.constant(c, &ls)?,
+                        Ts::Busy => return Err(()),
+                    },
+                    Err(_) => return Err(()),
+                },
                 St::Force(th) => match th.replace(Ts::Busy) {
                     Ts::Done(v) => {
                         let _ = th.replace(Ts::Done(v.clone()));
                         St::Ret(v)
                     }
                     Ts::Todo(t, env) => {
-                        // a thunk nothing else refers to is never read again: no update, and it is freed now (a
-                        // chain of thunks each forcing the next, as Church encodings make, keeps no frame per link)
-                        if Rc::strong_count(&th) > 1 {
-                            self.stack.push(Frame::Update(th));
-                        }
+                        self.stack.push(Frame::Update(th));
                         St::Eval(t, env)
                     }
                     Ts::Const(c, ls) => {

@@ -14,8 +14,9 @@
 //   equations hold definitionally on variables (as in Lean4Lean and con-leche), with the operations they are stated
 //   with already certified, and `Nat` is the standard inductive. By induction on the literal, the definition agrees
 //   with the native computation.
-// - Well-founded ones (`div`, `mod`, `gcd`, `land`, `lor`, `xor`): the definition, with everything it depends on,
-//   must be exactly one of a Lean release's (a SHA-256 fingerprint of the closure, see `KNOWN`), or lll's own prelude.
+// - Well-founded ones (`div`, `mod`, `gcd`, `land`, `lor`, `xor`), and `ByteArray.size` and `ByteArray.getAsNat!`
+//   (Lean 4.38): the definition, with everything it depends on, must be exactly one of a Lean release's (a SHA-256
+//   fingerprint of the closure, see `KNOWN`), or, for the first ones, lll's own prelude.
 
 use crate::kernel::*;
 use std::collections::HashMap;
@@ -23,7 +24,7 @@ use std::rc::Rc;
 
 // Fingerprints of the well-founded operations of Lean releases, as their own kernels compute them natively: taken from
 // exports of each release's `Init` (`LLL_PRIMITIVES=1 lll export FILE` prints them).
-const KNOWN: [(&str, &str, &str); 12] = [
+const KNOWN: [(&str, &str, &str); 14] = [
     ("Nat.div", "9bbbd5a07f0e626ed3c6e43cbce81ae6d946e1135a00db02426b8138722f4cb4", "4.37.1"),
     ("Nat.mod", "c8d1117c602b788aeba6831460883542098f9f1cdb763f31f215ea306b90ecb6", "4.37.1"),
     ("Nat.gcd", "99dc710ba1369943dbf707c7e77286b72da6d903dc10ac5450834a3caa2b680d", "4.37.1"),
@@ -36,6 +37,8 @@ const KNOWN: [(&str, &str, &str); 12] = [
     ("Nat.land", "ae810a4276a71d113a7fbe6e800dbac7d93d0a8d52549d8e04f9ced879d311c1", "4.38.0-rc1"),
     ("Nat.lor", "bad4a0e8608027e6a24fce09e6606f1b38815ea1ccf8220d0c42126bd2216645", "4.38.0-rc1"),
     ("Nat.xor", "9cf33384461070a61e427cd2701fe9b0a61098160324872e48c35522c10fad12", "4.38.0-rc1"),
+    ("ByteArray.size", "c503f532057673ee6172c25601572be62cc1f236d44dffc30bdcc0fa9875ac1f", "4.38.0-rc1"),
+    ("ByteArray.getAsNat!", "d8830916f38c614b115b4da6f1a53d18493732a613aca67d21f1d36f605873e7", "4.38.0-rc1"),
 ];
 
 impl Env {
@@ -93,6 +96,9 @@ impl Env {
     // The native operation (`NAT_OPS` index) the definition `name := val : ty` may stand for, checked before it is added.
     pub fn certify_nat_op(&self, name: &str, nlparams: usize, ty: &E, val: &E) -> Option<u32> {
         let op = NAT_OPS.iter().position(|n| *n == name)? as u32;
+        if op >= OP_BYTES_SIZE && !self.renovated {
+            return None; // byte array literals are Lean 4.38's: there is nothing to compute before
+        }
         let ok = nlparams == 0 && self.nat_std() && self.certify(op, ty, val, name);
         if !ok && !self.trusted {
             eprintln!("note: `{}` is not the standard definition: the kernel unfolds it instead of computing it", name);
@@ -103,6 +109,15 @@ impl Env {
 
     fn certify(&self, op: u32, ty: &E, val: &E, name: &str) -> bool {
         let nat = mk_const0(self.nat);
+        if op >= OP_BYTES_SIZE {
+            // `ByteArray → Nat` and `ByteArray → Nat → Nat`, pinned like the well-founded operations
+            if self.byte_array == NONE {
+                return false;
+            }
+            let bytes = mk_const0(self.byte_array);
+            let want = if op == OP_BYTES_SIZE { mk_pi(bytes, nat.clone()) } else { mk_pi(bytes, mk_pi(nat.clone(), nat)) };
+            return expr_eq(ty, &want) && self.known(name, ty, val);
+        }
         let to_bool = op == 5 || op == 6;
         if to_bool && !self.bool_std() {
             return false;

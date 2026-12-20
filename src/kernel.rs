@@ -909,7 +909,9 @@ pub struct Env {
 
 pub const NONE: u32 = u32::MAX;
 
-pub const NAT_OPS: [&str; 14] = [
+// The operations the kernel computes natively on literals (`Tc::reduce_nat`), as Lean 4.38's does: binary on `Nat`
+// literals but for the last two, on a byte array literal (Lean 4.38).
+pub const NAT_OPS: [&str; 16] = [
     "Nat.add",
     "Nat.sub",
     "Nat.mul",
@@ -924,7 +926,10 @@ pub const NAT_OPS: [&str; 14] = [
     "Nat.xor",
     "Nat.shiftLeft",
     "Nat.shiftRight",
+    "ByteArray.size",
+    "ByteArray.getAsNat!",
 ];
+pub const OP_BYTES_SIZE: u32 = 14;
 
 impl Env {
     pub fn new() -> Env {
@@ -1001,6 +1006,45 @@ impl Env {
         self.consts.push(c);
         self.register_special(name.as_str(), id);
         Ok(id)
+    }
+
+    // "abc" ~> String.ofList [Char.ofNat 97, Char.ofNat 98, Char.ofNat 99]
+    pub fn str_lit_to_ctor(&self, s: &str) -> Option<E> {
+        let env = self;
+        if env.string_of_list == NONE || env.list_nil == NONE || env.list_cons == NONE || env.char_ == NONE || env.char_of_nat == NONE {
+            return None;
+        }
+        let zero = Rc::new(vec![Level::Zero]);
+        let ch = mk_const0(env.char_);
+        let cons = mk_app(mk_const(env.list_cons, zero.clone()), ch.clone());
+        let mut r = mk_app(mk_const(env.list_nil, zero), ch);
+        let cs: Vec<char> = s.chars().collect();
+        let mut i = cs.len();
+        while i > 0 {
+            i -= 1;
+            let c = mk_app(mk_const0(env.char_of_nat), mk_lit(Nat::Small(cs[i] as u64)));
+            r = mk_app(mk_app(cons.clone(), c), r);
+        }
+        Some(mk_app(mk_const0(env.string_of_list), r))
+    }
+
+    // `Array.mk UInt8 [UInt8.ofNat b, ...]`: the data of a byte array literal (Lean 4.38).
+    pub fn bytes_data(&self, b: &[u8]) -> Option<E> {
+        let env = self;
+        if env.array_mk == NONE || env.list_nil == NONE || env.list_cons == NONE || env.uint8 == NONE || env.uint8_of_nat == NONE {
+            return None;
+        }
+        let zero = Rc::new(vec![Level::Zero]);
+        let u8t = mk_const0(env.uint8);
+        let cons = mk_app(mk_const(env.list_cons, zero.clone()), u8t.clone());
+        let mut r = mk_app(mk_const(env.list_nil, zero.clone()), u8t.clone());
+        let mut i = b.len();
+        while i > 0 {
+            i -= 1;
+            let x = mk_app(mk_const0(env.uint8_of_nat), mk_lit(Nat::Small(b[i] as u64)));
+            r = mk_app(mk_app(cons.clone(), x), r);
+        }
+        Some(mk_app(mk_app(mk_const(env.array_mk, zero), u8t), r))
     }
 
     fn register_special(&mut self, name: &str, id: u32) {
@@ -1674,26 +1718,6 @@ impl<'a> Tc<'a> {
         }
     }
 
-    // "abc" ~> String.ofList [Char.ofNat 97, Char.ofNat 98, Char.ofNat 99]
-    fn str_lit_to_ctor(&self, s: &str) -> Option<E> {
-        let env = self.env;
-        if env.string_of_list == NONE || env.list_nil == NONE || env.list_cons == NONE || env.char_ == NONE || env.char_of_nat == NONE {
-            return None;
-        }
-        let zero = Rc::new(vec![Level::Zero]);
-        let ch = mk_const0(env.char_);
-        let cons = mk_app(mk_const(env.list_cons, zero.clone()), ch.clone());
-        let mut r = mk_app(mk_const(env.list_nil, zero), ch);
-        let cs: Vec<char> = s.chars().collect();
-        let mut i = cs.len();
-        while i > 0 {
-            i -= 1;
-            let c = mk_app(mk_const0(env.char_of_nat), mk_lit(Nat::Small(cs[i] as u64)));
-            r = mk_app(mk_app(cons.clone(), c), r);
-        }
-        Some(mk_app(mk_const0(env.string_of_list), r))
-    }
-
     // ----------------------------------------------------------------------------------- whnf
 
     fn beta(&self, f: &E, args: &[E]) -> E {
@@ -1738,25 +1762,6 @@ impl<'a> Tc<'a> {
         }
     }
 
-    // `Array.mk UInt8 [UInt8.ofNat b, ...]`: the data of a byte array literal (Lean 4.38).
-    fn bytes_data(&self, b: &[u8]) -> Option<E> {
-        let env = self.env;
-        if env.array_mk == NONE || env.list_nil == NONE || env.list_cons == NONE || env.uint8 == NONE || env.uint8_of_nat == NONE {
-            return None;
-        }
-        let zero = Rc::new(vec![Level::Zero]);
-        let u8t = mk_const0(env.uint8);
-        let cons = mk_app(mk_const(env.list_cons, zero.clone()), u8t.clone());
-        let mut r = mk_app(mk_const(env.list_nil, zero.clone()), u8t.clone());
-        let mut i = b.len();
-        while i > 0 {
-            i -= 1;
-            let x = mk_app(mk_const0(env.uint8_of_nat), mk_lit(Nat::Small(b[i] as u64)));
-            r = mk_app(mk_app(cons.clone(), x), r);
-        }
-        Some(mk_app(mk_app(mk_const(env.array_mk, zero), u8t), r))
-    }
-
     // field `idx` of `c` if it is a constructor of `st` (string literals are expanded first)
     fn reduce_proj_core(&mut self, c: &E, st: u32, idx: usize) -> Option<E> {
         if self.env.renovated {
@@ -1767,14 +1772,14 @@ impl<'a> Tc<'a> {
                     return if st == self.env.string && idx == 0 { Some(mk_bytes(Rc::new(s.as_bytes().to_vec()))) } else { None };
                 }
                 K::Bytes(b) => {
-                    return if st == self.env.byte_array && idx == 0 { self.bytes_data(b) } else { None };
+                    return if st == self.env.byte_array && idx == 0 { self.env.bytes_data(b) } else { None };
                 }
                 _ => {}
             }
         }
         let c = match &c.k {
             K::Str(s) => {
-                let x = self.str_lit_to_ctor(s.as_str())?;
+                let x = self.env.str_lit_to_ctor(s.as_str())?;
                 self.whnf(&x)
             }
             _ => c.clone(),
@@ -1971,7 +1976,7 @@ impl<'a> Tc<'a> {
         let expanded = match &major.k {
             K::Lit(n) => Some(self.nat_lit_to_ctor(n)),
             K::Str(s) if !env.renovated => {
-                let x = self.str_lit_to_ctor(s.as_str())?;
+                let x = self.env.str_lit_to_ctor(s.as_str())?;
                 Some(self.whnf(&x))
             }
             _ => None,
@@ -2025,9 +2030,6 @@ impl<'a> Tc<'a> {
                 None => Ok(None),
             };
         }
-        if args.len() != 2 {
-            return Ok(None);
-        }
         let mut op = NONE;
         for (cc, o) in &self.env.nat_ops {
             if *cc == c {
@@ -2035,6 +2037,32 @@ impl<'a> Tc<'a> {
             }
         }
         if op == NONE {
+            return Ok(None);
+        }
+        if op >= OP_BYTES_SIZE {
+            // `ByteArray.size b` and `ByteArray.getAsNat! b i`, on a literal `b` (0 out of bounds, as in Lean)
+            if args.len() != (op - OP_BYTES_SIZE + 1) as usize {
+                return Ok(None);
+            }
+            let b = self.whnf(&args[0]);
+            let bytes = match &b.k {
+                K::Bytes(v) => v.clone(),
+                _ => return Ok(None),
+            };
+            if op == OP_BYTES_SIZE {
+                return Ok(Some(mk_lit(Nat::Small(bytes.len() as u64))));
+            }
+            let i = match self.whnf_lit(&args[1]) {
+                Some(i) => i,
+                None => return Ok(None),
+            };
+            let v = match i.small() {
+                Some(k) if (k as usize as u64) == k && (k as usize) < bytes.len() => bytes[k as usize] as u64,
+                _ => 0,
+            };
+            return Ok(Some(mk_lit(Nat::Small(v))));
+        }
+        if args.len() != 2 {
             return Ok(None);
         }
         let x = match self.whnf_lit(&args[0]) {
@@ -2804,7 +2832,7 @@ impl<'a> Tc<'a> {
             K::App(f, _) if matches!(&f.k, K::Const(c, _) if *c == self.env.string_of_list) => {}
             _ => return None,
         }
-        let x = self.str_lit_to_ctor(lit.as_str())?;
+        let x = self.env.str_lit_to_ctor(lit.as_str())?;
         let w = self.whnf(&x);
         Some(self.def_eq_core(&w, s))
     }

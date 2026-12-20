@@ -63,6 +63,8 @@ tamper 's/"natVal":"125"/"natVal":"126"/' "1000 >>> 3 = 126"
 tamper 's/"strVal":"hi"/"strVal":"ho"/' "string literal"
 tamper 's/"k":true/"k":false/' "recursor without K"
 tamper 's/"nfields":2/"nfields":3/' "recursor rule"
+tamper 's/"levelParams":\[6\],"name":27,/"levelParams":[],"name":27,/' "definition with an undeclared universe"
+tamper 's/"levelParams":\[6,32\],"name":433,/"levelParams":[6],"name":433,/' "theorem with an undeclared universe"
 # unsafe declarations (export/Unsafe.lean): accepted as unsafe; as safe ones, not (self-reference, negative occurrence)
 gzip -dc export/unsafe.ndjson.gz >"$tmp/feat.ndjson"
 check ok "export/unsafe" "$lll" export "$tmp/feat.ndjson"

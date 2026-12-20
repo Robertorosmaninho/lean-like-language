@@ -40,6 +40,7 @@ struct Part {
     base: u64,
     start: usize,
     end: usize,
+    slot0: usize, // the slot (`Table`) of its first word
 }
 
 // The `.olean` versions lll reads: 2 (Lean 4.33), 4 (4.34 to 4.37: the data is framed by its size and a trailer)
@@ -77,7 +78,7 @@ fn read_part(path: &str) -> Result<(Part, u8), String> {
     if base % 8 != 0 || base.checked_add(bytes.len() as u64).is_none() || end - start < 8 || start % 8 != 0 {
         return Err(bad("malformed header"));
     }
-    Ok((Part { bytes, base, start, end }, version))
+    Ok((Part { bytes, base, start, end, slot0: 0 }, version))
 }
 
 fn u64_at(b: &[u8], i: usize) -> Option<u64> {
@@ -160,6 +161,28 @@ impl Ctor<'_> {
 }
 
 impl Mem {
+    fn push(&mut self, mut p: Part) {
+        p.slot0 = self.slots();
+        self.parts.push(p);
+    }
+
+    // One slot per word of data, for the side tables of a module.
+    fn slots(&self) -> usize {
+        self.parts.last().map_or(0, |p| p.slot0 + (p.end - p.start) / 8)
+    }
+
+    fn slot(&self, p: u64) -> Option<usize> {
+        if p & 7 != 0 {
+            return None;
+        }
+        for part in &self.parts {
+            if p >= part.base + part.start as u64 && p < part.base + part.end as u64 {
+                return Some(part.slot0 + (p - part.base - part.start as u64) as usize / 8);
+            }
+        }
+        None
+    }
+
     fn obj(&self, p: u64) -> Result<Obj<'_>, String> {
         if p & 7 != 0 {
             return Err("a misaligned pointer".to_string());
@@ -303,6 +326,28 @@ impl Mem {
 
 // ------------------------------------------------------------------------------------------- conversion
 
+const NONE: u32 = u32::MAX;
+
+// A value per object of a module (the index of a name, a level, a term), by the object's word.
+struct Table(Vec<u32>);
+
+impl Table {
+    fn new(m: &Mem) -> Table {
+        Table(vec![NONE; m.slots()])
+    }
+    fn get(&self, m: &Mem, p: u64) -> Option<u32> {
+        match m.slot(p).map(|s| self.0[s]) {
+            Some(NONE) | None => None,
+            x => x,
+        }
+    }
+    fn set(&mut self, m: &Mem, p: u64, x: u32) {
+        if let Some(s) = m.slot(p) {
+            self.0[s] = x;
+        }
+    }
+}
+
 fn obj(kv: Vec<(&'static str, Json)>) -> Json {
     Json::Obj(kv.into_iter().map(|(k, v)| (Cow::Borrowed(k), v)).collect())
 }
@@ -411,9 +456,11 @@ struct Conv<'a> {
     ld: &'a mut Loader,
     ix: &'a mut HashMap<String, u32>, // names already in `ld.names`, across modules
     thm_all: &'a mut HashMap<u32, Vec<u32>>, // the `all` field of the theorems added, across modules
-    names: HashMap<u64, u32>,         // this module's name, level and term objects already read
-    levels: HashMap<u64, u32>,
-    terms: HashMap<u64, u32>,
+    names: Table,                     // this module's name, level and term objects already read
+    levels: Table,
+    terms: Table,
+    seen: Table, // the objects `uses` has visited, by the number of the call
+    calls: u32,
     consts: Vec<Const>,
     by_name: HashMap<u32, usize>,
     state: Vec<State>,
@@ -425,13 +472,13 @@ impl<'a> Conv<'a> {
         if p == 1 {
             return Ok(0); // anonymous
         }
-        if let Some(&i) = self.names.get(&p) {
+        if let Some(i) = self.names.get(self.m, p) {
             return Ok(i);
         }
         // down the prefixes to one already read, then back up
         let mut chain = Vec::new();
         let mut q = p;
-        while q != 1 && !self.names.contains_key(&q) {
+        while q != 1 && self.names.get(self.m, q).is_none() {
             let (t, c) = self.m.ctor(q, 2, 8)?;
             if t != 1 && t != 2 {
                 return Err("malformed name".to_string());
@@ -439,7 +486,10 @@ impl<'a> Conv<'a> {
             chain.push((t, c.field(1)?, q));
             q = c.field(0)?;
         }
-        let mut s = if q == 1 { None } else { Some(self.ld.names[self.names[&q] as usize].clone()) };
+        let mut s = match self.names.get(self.m, q) {
+            Some(i) => Some(self.ld.names[i as usize].clone()),
+            None => None,
+        };
         while let Some((t, x, q)) = chain.pop() {
             let part = if t == 1 { name_component(&self.m.string(x)?) } else { self.m.nat(x)?.to_decimal() };
             let full = match s {
@@ -455,10 +505,13 @@ impl<'a> Conv<'a> {
                     i
                 }
             };
-            self.names.insert(q, i);
+            self.names.set(self.m, q, i);
+            if q == p {
+                return Ok(i);
+            }
             s = Some(full);
         }
-        Ok(self.names[&p])
+        Err("malformed name".to_string())
     }
 
     fn names(&mut self, p: u64) -> Result<Vec<u32>, String> {
@@ -473,7 +526,7 @@ impl<'a> Conv<'a> {
         if p == 1 {
             return Ok(0); // zero, as a scalar
         }
-        if let Some(&i) = self.levels.get(&p) {
+        if let Some(i) = self.levels.get(self.m, p) {
             return Ok(i);
         }
         if depth > 10_000 {
@@ -481,7 +534,7 @@ impl<'a> Conv<'a> {
         }
         let (t, c) = self.m.any_ctor(p)?;
         let l = match (t, c.n) {
-            (0, 0) => Level::Zero,
+            (0, 0) => return Ok(0),
             (1, 1) => {
                 let a = self.level(c.field(0)?, depth + 1)? as usize;
                 lsucc(&self.ld.levels[a])
@@ -502,32 +555,43 @@ impl<'a> Conv<'a> {
         };
         let i = self.ld.levels.len() as u32;
         self.ld.levels.push(l);
-        self.levels.insert(p, i);
+        self.levels.set(self.m, p, i);
         Ok(i)
     }
 
     // The term `p`, as an index into the loader's terms; bottom-up with an explicit stack (terms can be deep).
     fn term(&mut self, p: u64) -> Result<u32, String> {
+        if let Some(i) = self.terms.get(self.m, p) {
+            return Ok(i);
+        }
         let mut stack = vec![p];
         while let Some(&q) = stack.last() {
-            if self.terms.contains_key(&q) {
+            if self.terms.get(self.m, q).is_some() {
                 stack.pop();
                 continue;
             }
             let n = node(self.m, q)?;
-            let kids: Vec<u64> = match n {
-                Node::App(a, b) | Node::Bind(_, a, b) => vec![a, b],
-                Node::Let(a, b, c) => vec![a, b, c],
-                Node::MData(a) | Node::Proj(_, _, a) => vec![a],
-                _ => Vec::new(),
+            let (kids, nk) = match n {
+                Node::App(a, b) | Node::Bind(_, a, b) => ([a, b, 0], 2),
+                Node::Let(a, b, c) => ([a, b, c], 3),
+                Node::MData(a) | Node::Proj(_, _, a) => ([a, 0, 0], 1),
+                _ => ([0; 3], 0),
             };
-            let missing: Vec<u64> = kids.iter().copied().filter(|k| !self.terms.contains_key(k)).collect();
-            if !missing.is_empty() {
-                stack.extend(missing);
+            let mut ks = [0u32; 3];
+            let mut missing = false;
+            for i in 0..nk {
+                match self.terms.get(self.m, kids[i]) {
+                    Some(t) => ks[i] = t,
+                    None => {
+                        stack.push(kids[i]);
+                        missing = true;
+                    }
+                }
+            }
+            if missing {
                 continue;
             }
             stack.pop();
-            let ks: Vec<u32> = kids.iter().map(|x| self.terms[x]).collect();
             let k = |i: usize| ks[i];
             let raw = match n {
                 Node::BVar(i) => match self.m.small(i)? {
@@ -549,8 +613,7 @@ impl<'a> Conv<'a> {
                 Node::Let(..) => Raw::Let(k(0), k(1), k(2)),
                 Node::MData(_) => {
                     // the metadata is not part of the term
-                    let i = k(0);
-                    self.terms.insert(q, i);
+                    self.terms.set(self.m, q, k(0));
                     continue;
                 }
                 Node::Proj(s, i, _) => {
@@ -572,21 +635,23 @@ impl<'a> Conv<'a> {
             };
             let i = self.ld.built.len() as u32;
             self.ld.push_term(raw)?;
-            self.terms.insert(q, i);
+            self.terms.set(self.m, q, i);
         }
-        Ok(self.terms[&p])
+        self.terms.get(self.m, p).ok_or_else(|| "malformed term".to_string())
     }
 
     // The constants the terms `roots` use (and need, for literals), as Lean's replay and `leanexport` find them. A term
     // already built has all of its constants declared, so is not visited again.
     fn uses(&mut self, roots: &[u64], out: &mut Vec<u32>) -> Result<(), String> {
-        let mut seen: HashSet<u64> = HashSet::new();
+        self.calls += 1;
+        let call = self.calls;
         let mut stack: Vec<u64> = roots.to_vec();
         while let Some(p) = stack.pop() {
-            if !seen.insert(p) {
+            if self.seen.get(self.m, p) == Some(call) {
                 continue;
             }
-            if let Some(&i) = self.terms.get(&p) {
+            self.seen.set(self.m, p, call);
+            if let Some(i) = self.terms.get(self.m, p) {
                 if self.ld.built[i as usize].is_some() {
                     continue;
                 }
@@ -1076,7 +1141,8 @@ impl Run {
         if self.version.is_some_and(|v| v != version) {
             return Err(at("an .olean of another Lean version".to_string()));
         }
-        let mut mem = Mem { parts: vec![first], v5: version == 5 };
+        let mut mem = Mem { parts: Vec::new(), v5: version == 5 };
+        mem.push(first);
         let root = |m: &Mem| -> Result<u64, String> {
             let p = m.parts.last().unwrap();
             u64_at(&p.bytes, p.start).ok_or_else(|| "truncated".to_string())
@@ -1117,7 +1183,7 @@ impl Run {
                 if p.base < mem.parts.last().map(|q| q.base + q.bytes.len() as u64).unwrap_or(0) {
                     return Err(at("parts that overlap".to_string()));
                 }
-                mem.parts.push(p);
+                mem.push(p);
             }
         }
         let data = root(&mem).map_err(at)?;
@@ -1126,9 +1192,11 @@ impl Run {
             ld,
             ix: &mut self.ix,
             thm_all: &mut self.thm_all,
-            names: HashMap::new(),
-            levels: HashMap::new(),
-            terms: HashMap::new(),
+            names: Table::new(&mem),
+            levels: Table::new(&mem),
+            terms: Table::new(&mem),
+            seen: Table::new(&mem),
+            calls: 0,
             consts: Vec::new(),
             by_name: HashMap::new(),
             state: Vec::new(),

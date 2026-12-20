@@ -21,8 +21,8 @@ pub struct Token {
 }
 
 const SYMS: [&str; 32] = [
-    ".{", "{", "}", ":=", "=>", "::", "->", "<=", ">=", "==", "!=", "&&", "||", "→", "≤", "≥", "(", ")", "[", "]",
-    ",", ":", "|", "+", "-", "*", "/", "%", "<", ">", "=", "!",
+    ".{", "{", "}", ":=", "=>", "::", "->", "<=", ">=", "==", "!=", "&&", "||", "→", "≤", "≥", "(", ")", "[", "]", ",",
+    ":", "|", "+", "-", "*", "/", "%", "<", ">", "=", "!",
 ];
 
 fn canon(s: &str) -> String {
@@ -129,9 +129,7 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
             }
         } else if c.is_alphabetic() || c == '_' {
             let mut s = String::new();
-            while i < cs.len()
-                && (cs[i].is_alphanumeric() || cs[i] == '_' || cs[i] == '.' || cs[i] == '\'')
-            {
+            while i < cs.len() && (cs[i].is_alphanumeric() || cs[i] == '_' || cs[i] == '.' || cs[i] == '\'') {
                 // `Name.{u}`: the dot before `{` opens the universe list
                 if cs[i] == '.' && i + 1 < cs.len() && cs[i + 1] == '{' {
                     break;
@@ -163,4 +161,3 @@ pub fn lex(src: &str) -> Result<Vec<Token>, String> {
     out.push(Token { tok: Tok::Eof, line: line + 1, col: 0, first: true });
     Ok(out)
 }
-

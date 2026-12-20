@@ -1,0 +1,4 @@
+# Copyright 2026 Roberto Rosmaninho
+# SPDX-License-Identifier: Apache-2.0
+max_width = 120
+use_small_heuristics = "Max"

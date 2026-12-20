@@ -153,7 +153,7 @@ struct Compiler<'a> {
     max: usize,
 }
 
-impl<'a> Compiler<'a> {
+impl Compiler<'_> {
     fn bind(&mut self, n: &str) -> usize {
         let s = self.next;
         self.next += 1;
@@ -307,10 +307,7 @@ impl<'a> Vm<'a> {
                 }
                 _ => false,
             },
-            IrPat::Nil => match v {
-                Value::Nil => true,
-                _ => false,
-            },
+            IrPat::Nil => matches!(v, Value::Nil),
             IrPat::Cons(h, t) => match v {
                 Value::Cons(c) => self.pmatch(h, &c.head, base) && self.pmatch(t, &c.tail, base),
                 _ => false,
@@ -439,4 +436,3 @@ pub fn run_main(p: &Program, ir: &[IrFunc]) -> Result<(), String> {
     vm.run(&ir[idx].body, 0)?;
     Ok(())
 }
-

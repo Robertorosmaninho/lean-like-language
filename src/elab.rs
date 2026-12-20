@@ -11,7 +11,10 @@
 // - A theorem `a = b := by decide` becomes of_decide_eq_true P inst (Eq.refl true), and the kernel evaluates `decide`.
 // Each elaborated definition goes through the kernel before the next one.
 
-use crate::kernel::{abstract_fvars, lnum, mk_app, mk_app_n, mk_const, mk_const0, mk_fvar, mk_lam, mk_lit, mk_pi, mk_proj, Env, Level, E, K};
+use crate::kernel::{
+    abstract_fvars, lnum, mk_app, mk_app_n, mk_const, mk_const0, mk_fvar, mk_lam, mk_lit, mk_pi, mk_proj, Env, Level,
+    E, K,
+};
 use crate::nat::Nat;
 use crate::syntax::*;
 use std::collections::HashMap;
@@ -432,7 +435,11 @@ impl<'a> Elab<'a> {
         match self.env.add_defn(t.name.as_str(), Vec::new(), stmt, proof, true, true) {
             Ok(_) => Ok(()),
             Err(e) => {
-                let why = if t.by_rfl { "the two sides are not definitionally equal" } else { "`decide` evaluated to `false`" };
+                let why = if t.by_rfl {
+                    "the two sides are not definitionally equal"
+                } else {
+                    "`decide` evaluated to `false`"
+                };
                 Err(format!("{}: the kernel rejected the proof ({}): {}", ctx, why, first_line(&e)))
             }
         }
@@ -832,7 +839,13 @@ impl<'a> Elab<'a> {
                 let g = self.new_fv(self.below(rm, el, ctor_term));
                 binders.push(g);
                 // the recursive subterm: its result is .1 of the below; its own below, .2
-                let rec_field = if k == 3 { Some(fields[0].0) } else if k == 5 { Some(fields[1].0) } else { None };
+                let rec_field = if k == 3 {
+                    Some(fields[0].0)
+                } else if k == 5 {
+                    Some(fields[1].0)
+                } else {
+                    None
+                };
                 if let Some(t) = rec_field {
                     let pp = self.ids.pprod;
                     self.rec_result.insert(t, mk_proj(pp, 0, mk_fvar(g)));

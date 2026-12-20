@@ -32,7 +32,7 @@ struct Lexer<'a> {
     i: usize,
 }
 
-impl<'a> Lexer<'a> {
+impl Lexer<'_> {
     fn ws(&mut self) {
         while self.i < self.s.len() && (self.s[self.i] == b' ' || self.s[self.i] == b'\t' || self.s[self.i] == b'\r') {
             self.i += 1;
@@ -319,14 +319,14 @@ fn kids(r: &Raw) -> Vec<u32> {
 
 struct Loader {
     names: Vec<String>,
-    levels: Vec<Level>, // universe parameters as Param(name index)
-    built: Vec<Option<E>>,        // per term line
-    deferred: HashMap<usize, Raw>, // the lines not built yet: they mention a constant declared later
+    levels: Vec<Level>,                        // universe parameters as Param(name index)
+    built: Vec<Option<E>>,                     // per term line
+    deferred: HashMap<usize, Raw>,             // the lines not built yet: they mention a constant declared later
     ulists: HashMap<Vec<u32>, Rc<Vec<Level>>>, // universe lists of constants, shared (most are empty or repeated)
     env: Env,
     decls: usize,
     trace: bool,
-    blocks: Vec<Block>, // blocks of unsafe or partial definitions still being read
+    blocks: Vec<Block>,   // blocks of unsafe or partial definitions still being read
     part: (usize, usize), // this thread checks the proofs of theorems number `part.0` modulo `part.1` (`check_file`)
     thms: usize,          // theorems read so far
 }
@@ -654,7 +654,8 @@ impl Loader {
             return Ok(e);
         }
         let mut cache: HashMap<usize, E> = HashMap::new();
-        rename(&e, ps, &mut cache).map_err(|p| format!("`{}`: undefined universe parameter `{}`", name, self.names[p as usize]))
+        rename(&e, ps, &mut cache)
+            .map_err(|p| format!("`{}`: undefined universe parameter `{}`", name, self.names[p as usize]))
     }
 
     fn axiom(&mut self, x: &Json) -> Result<(), String> {
@@ -689,7 +690,9 @@ impl Loader {
         }
         let ty = self.expr(x.idx("type")?)?;
         let val = self.expr(x.idx("value")?)?;
-        self.env.add_value(name.as_str(), lps, ps, ty, Kind::Defn(val, hint), true).map_err(|e| format!("`{}`: {}", name, e))?;
+        self.env
+            .add_value(name.as_str(), lps, ps, ty, Kind::Defn(val, hint), true)
+            .map_err(|e| format!("`{}`: {}", name, e))?;
         self.decls += 1;
         Ok(())
     }
@@ -715,7 +718,10 @@ impl Loader {
             return Err(format!("`{}`: its mutual block differs from the one of `{}`", d.name, b.all[0]));
         }
         if b.safety != safety {
-            return Err(format!("`{}`: invalid mutual definition, declarations must have the same safety annotation", d.name));
+            return Err(format!(
+                "`{}`: invalid mutual definition, declarations must have the same safety annotation",
+                d.name
+            ));
         }
         if b.defs.iter().any(|p| p.name == d.name) {
             return Err(format!("`{}`: invalid mutual definition, duplicate declaration name", d.name));
@@ -742,7 +748,9 @@ impl Loader {
         let mut tys = Vec::new();
         for d in &b.defs {
             if d.lps != b.defs[0].lps {
-                return Err("invalid mutual definition, declarations must have the same universe level parameters".to_string());
+                return Err(
+                    "invalid mutual definition, declarations must have the same universe level parameters".to_string()
+                );
             }
             let ty = self.expr(d.ty)?;
             self.env.check_header(&d.name, &d.lps, &d.ps, &ty)?;
@@ -756,14 +764,22 @@ impl Loader {
         while i < b.defs.len() {
             let d = &b.defs[i];
             let val = self.expr(d.val)?;
-            let c = Const { name: d.name.clone(), lparams: d.lps.clone(), ps: d.ps.clone(), ty: tys[i].clone(), kind: Kind::Defn(val, d.hint) };
+            let c = Const {
+                name: d.name.clone(),
+                lparams: d.lps.clone(),
+                ps: d.ps.clone(),
+                ty: tys[i].clone(),
+                kind: Kind::Defn(val, d.hint),
+            };
             self.env.set(ids[i], c);
             self.env.safety.insert(ids[i], b.safety);
             i += 1;
         }
         for (d, id) in b.defs.iter().zip(ids.iter()) {
             let c = &self.env.consts[*id as usize];
-            self.env.check_value(&d.name, d.lps.len(), &d.ps, &c.ty, &c.kind).map_err(|e| format!("`{}`: {}", d.name, e))?;
+            self.env
+                .check_value(&d.name, d.lps.len(), &d.ps, &c.ty, &c.kind)
+                .map_err(|e| format!("`{}`: {}", d.name, e))?;
         }
         self.decls += b.defs.len();
         Ok(())
@@ -799,7 +815,9 @@ impl Loader {
             self.env.add_value(name.as_str(), lps, ps, ty, kind, true)
         } else {
             // another thread checks this proof; the environment is the same, as checking does not change it
-            self.env.check_header(name.as_str(), &lps, &ps, &ty).and_then(|_| self.env.add_value(name.as_str(), lps, ps, ty, kind, false))
+            self.env
+                .check_header(name.as_str(), &lps, &ps, &ty)
+                .and_then(|_| self.env.add_value(name.as_str(), lps, ps, ty, kind, false))
         }
         .map_err(|e| format!("`{}`: {}", name, e))?;
         if is_unsafe(x) {
@@ -948,7 +966,10 @@ impl Loader {
                         || iv.nnested != t.idx("numNested")?
                         || iv.all.len() != t.nums("all")?.len()
                     {
-                        return Err(format!("`{}`: the kernel's view of the type differs from the export", self.env.consts[id as usize].name));
+                        return Err(format!(
+                            "`{}`: the kernel's view of the type differs from the export",
+                            self.env.consts[id as usize].name
+                        ));
                     }
                 }
                 _ => return Err("internal error: inductive expected".to_string()),
@@ -1132,7 +1153,10 @@ pub fn check_file(path: &str, jobs: usize, axioms: Option<Vec<String>>) -> Resul
     for me in 0..jobs {
         let p = path.to_string();
         let ax = axioms.take(); // the report is the first thread's
-        match std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(move || check_part(p.as_str(), (me, jobs), ax)) {
+        match std::thread::Builder::new()
+            .stack_size(crate::STACK_SIZE)
+            .spawn(move || check_part(p.as_str(), (me, jobs), ax))
+        {
             Ok(h) => hs.push(h),
             Err(_) => return Err("could not start a thread".to_string()),
         }
@@ -1147,7 +1171,7 @@ pub fn check_file(path: &str, jobs: usize, axioms: Option<Vec<String>>) -> Resul
                 }
             }
             Ok(Err((l, e))) => {
-                if first.as_ref().map_or(true, |f| l < f.0) {
+                if first.as_ref().is_none_or(|f| l < f.0) {
                     first = Some((l, e));
                 }
             }
@@ -1161,7 +1185,11 @@ pub fn check_file(path: &str, jobs: usize, axioms: Option<Vec<String>>) -> Resul
 }
 
 // The errors come with the line they are on, to tell the earliest.
-fn check_part(path: &str, part: (usize, usize), axioms: Option<Vec<String>>) -> Result<(usize, String), (usize, String)> {
+fn check_part(
+    path: &str,
+    part: (usize, usize),
+    axioms: Option<Vec<String>>,
+) -> Result<(usize, String), (usize, String)> {
     use std::io::BufRead;
     let file = match std::fs::File::open(path) {
         Ok(f) => f,

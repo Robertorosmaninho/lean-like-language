@@ -88,9 +88,11 @@ fn check_uniform(e: &E, off: u32, ids: &[u32], nparams: usize, nl: usize) -> Res
                         j += 1;
                     }
                     if !ok {
-                        return Err("invalid occurrence of a datatype being declared: it must be applied to the parameters \
+                        return Err(
+                            "invalid occurrence of a datatype being declared: it must be applied to the parameters \
                                     and universe levels of the mutual declaration"
-                            .to_string());
+                                .to_string(),
+                        );
                     }
                     return Ok(());
                 }
@@ -322,7 +324,8 @@ impl Block {
                     break n;
                 }
             };
-            let aux_ty = self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&j_ty, &[], &i_lvls), i_np, &args[..i_np])?);
+            let aux_ty =
+                self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&j_ty, &[], &i_lvls), i_np, &args[..i_np])?);
             // The container's indices must not range over the block: `Fam T : T → Type` for `inductive Fam (A : Type) : A →
             // Type` would make the block inductive-inductive, which the kernel does not support.
             if self.has_ind_occ(&aux_ty) {
@@ -357,7 +360,8 @@ impl Block {
                 };
                 let suffix = &cname[j_name.len()..];
                 let aux_c_name = format!("{}{}", aux_name, suffix);
-                let t = self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&cty, &[], &i_lvls), i_np, &args[..i_np])?);
+                let t =
+                    self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&cty, &[], &i_lvls), i_np, &args[..i_np])?);
                 let cid = env.reserve(aux_c_name.as_str(), self.lparams.clone(), t.clone())?;
                 self.aux_ctor_of.push((cid, aux_id, c));
                 cids.push(cid);
@@ -400,7 +404,11 @@ impl Block {
                 while i < self.nparams {
                     let (d, b) = match &t.k {
                         K::Pi(d, b) => (d.clone(), b.clone()),
-                        _ => return Err("invalid inductive datatype declaration, incorrect number of parameters".to_string()),
+                        _ => {
+                            return Err(
+                                "invalid inductive datatype declaration, incorrect number of parameters".to_string()
+                            )
+                        }
                     };
                     let a = self.fvar(d);
                     t = instantiate1(&b, &a);
@@ -488,9 +496,11 @@ impl Block {
                         let (ih, iargs) = spine(&n);
                         let ilv = match &ih.k {
                             K::Const(_, lv) => lv.clone(),
-                            _ => return Err("failed to restore nested inductive types, nested occurrence is not an \
+                            _ => {
+                                return Err("failed to restore nested inductive types, nested occurrence is not an \
                                              inductive type application"
-                                .to_string()),
+                                    .to_string())
+                            }
                         };
                         let mut r = mk_app_n(&mk_const(*orig, ilv), &iargs);
                         for x in &args[self.nparams..] {
@@ -502,9 +512,15 @@ impl Block {
             }
         }
         Ok(match &e.k {
-            K::App(f, a) => mk_app(self.restore_core(env, f, as_, rec_map, ls)?, self.restore_core(env, a, as_, rec_map, ls)?),
-            K::Lam(t, b) => mk_lam(self.restore_core(env, t, as_, rec_map, ls)?, self.restore_core(env, b, as_, rec_map, ls)?),
-            K::Pi(t, b) => mk_pi(self.restore_core(env, t, as_, rec_map, ls)?, self.restore_core(env, b, as_, rec_map, ls)?),
+            K::App(f, a) => {
+                mk_app(self.restore_core(env, f, as_, rec_map, ls)?, self.restore_core(env, a, as_, rec_map, ls)?)
+            }
+            K::Lam(t, b) => {
+                mk_lam(self.restore_core(env, t, as_, rec_map, ls)?, self.restore_core(env, b, as_, rec_map, ls)?)
+            }
+            K::Pi(t, b) => {
+                mk_pi(self.restore_core(env, t, as_, rec_map, ls)?, self.restore_core(env, b, as_, rec_map, ls)?)
+            }
             K::Let(lx) => {
                 let (t, v, b) = (&lx.0, &lx.1, &lx.2);
                 mk_let(
@@ -592,11 +608,7 @@ impl Block {
         if self.is_valid_ind_app(&t).is_some() {
             return Ok(());
         }
-        Err(format!(
-            "arg #{} of `{}` contains a non valid occurrence of the datatypes being declared",
-            arg + 1,
-            cname
-        ))
+        Err(format!("arg #{} of `{}` contains a non valid occurrence of the datatypes being declared", arg + 1, cname))
     }
 
     fn check_types(&mut self, env: &Env) -> Result<(), String> {
@@ -647,7 +659,9 @@ impl Block {
                         self.impredicative = fi[0].impredicative;
                         self.large_elim = fi[0].large_elim;
                         if self.impredicative && !level_is_zero(&l) {
-                            return Err("inductive datatype marked as impredicative must always live in Prop".to_string());
+                            return Err(
+                                "inductive datatype marked as impredicative must always live in Prop".to_string()
+                            );
                         }
                     }
                     // Lean 4.37: inductive predicates are impredicative
@@ -659,10 +673,14 @@ impl Block {
                 }
                 if let Some(fi) = &self.flags_in {
                     if fi[idx].impredicative != self.impredicative {
-                        return Err("mutually defined inductive types must all have the same impredicativity tag".to_string());
+                        return Err(
+                            "mutually defined inductive types must all have the same impredicativity tag".to_string()
+                        );
                     }
                     if fi[idx].large_elim != self.large_elim {
-                        return Err("mutually defined inductive types must all have the same large elimination tag".to_string());
+                        return Err(
+                            "mutually defined inductive types must all have the same large elimination tag".to_string()
+                        );
                     }
                 }
             }
@@ -694,7 +712,16 @@ impl Block {
         while i < self.ind_ids.len() {
             let id = self.ind_ids[i];
             let name = env.consts[id as usize].name.clone();
-            env.set(id, Const { name, lparams: self.lparams.clone(), ps: Vec::new(), ty: self.tys[i].clone(), kind: Kind::Axiom });
+            env.set(
+                id,
+                Const {
+                    name,
+                    lparams: self.lparams.clone(),
+                    ps: Vec::new(),
+                    ty: self.tys[i].clone(),
+                    kind: Kind::Axiom,
+                },
+            );
             i += 1;
         }
     }
@@ -744,7 +771,11 @@ impl Block {
                     if i < self.nparams {
                         let pt = self.lctx[self.params[i] as usize].clone();
                         if !self.tc(env).is_def_eq(&d, &pt) {
-                            return Err(format!("arg #{} of `{}` does not match inductive datatypes parameters", i + 1, cname));
+                            return Err(format!(
+                                "arg #{} of `{}` does not match inductive datatypes parameters",
+                                i + 1,
+                                cname
+                            ));
                         }
                         t = instantiate1(&b, &mk_fvar(self.params[i]));
                     } else {
@@ -793,7 +824,7 @@ impl Block {
                     Const {
                         name,
                         lparams: self.lparams.clone(),
-                    ps: Vec::new(),
+                        ps: Vec::new(),
                         ty: t,
                         kind: Kind::Ctor(self.ind_ids[idx], c, self.nparams, arity - self.nparams),
                     },
@@ -1057,10 +1088,8 @@ impl Block {
                     i += 1;
                 }
                 let (it_idx, it_indices) = self.ind_indices(&t)?;
-                let ctor_app = mk_app_n(
-                    &mk_app_n(&mk_const(self.ctor_ids[d_idx][c], self.levels()), &self.param_exprs()),
-                    &b_u,
-                );
+                let ctor_app =
+                    mk_app_n(&mk_app_n(&mk_const(self.ctor_ids[d_idx][c], self.levels()), &self.param_exprs()), &b_u);
                 let c_app = mk_app(mk_app_n(&motives[it_idx], &it_indices), ctor_app);
                 let mut v: Vec<E> = Vec::new();
                 for ui in &u {
@@ -1151,7 +1180,11 @@ impl Block {
                     &self.param_exprs(),
                     &self.mk_lam(&motives, &self.mk_lam(&minors, &self.mk_lam(&b_u, &e_app))),
                 );
-                rules.push(RecRule { ctor: self.ctor_ids[d_idx][c], nfields: b_u.len(), rhs: inst_lparams(&rhs, &[], &to_rec) });
+                rules.push(RecRule {
+                    ctor: self.ctor_ids[d_idx][c],
+                    nfields: b_u.len(),
+                    rhs: inst_lparams(&rhs, &[], &to_rec),
+                });
                 minor_idx += 1;
                 c += 1;
             }
@@ -1190,10 +1223,8 @@ impl Block {
             let mut c = 0;
             while c < self.ctor_tys[d_idx].len() {
                 let (_, _, b_u, _, it_indices) = shapes[minor_idx].clone();
-                let ctor_app = mk_app_n(
-                    &mk_app_n(&mk_const(self.ctor_ids[d_idx][c], self.levels()), &self.param_exprs()),
-                    &b_u,
-                );
+                let ctor_app =
+                    mk_app_n(&mk_app_n(&mk_const(self.ctor_ids[d_idx][c], self.levels()), &self.param_exprs()), &b_u);
                 let lhs = mk_app(mk_app_n(&pre, &it_indices), ctor_app);
                 let mut tc = self.tc(env);
                 let expected = tc.infer(&lhs, true)?;
@@ -1436,11 +1467,8 @@ impl Env {
                 K::Pi(d, _) => head_const(d).unwrap_or(NONE),
                 _ => NONE,
             };
-            let name = if k < n {
-                self.consts[rid as usize].name.clone()
-            } else {
-                format!("{}.rec_{}", main_name, k - n + 1)
-            };
+            let name =
+                if k < n { self.consts[rid as usize].name.clone() } else { format!("{}.rec_{}", main_name, k - n + 1) };
             new_recs.push((
                 name,
                 nty,

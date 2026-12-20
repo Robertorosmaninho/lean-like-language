@@ -35,17 +35,17 @@ enum C {
     Lam(Rc<C>),
     Let(Rc<C>, Rc<C>),
     App(Rc<C>, Vec<Rc<C>>, bool), // head, arguments, whether to memoize (the head is a definition)
-    Proj(u32, u32, Rc<C>), // structure, field, value
-    Stuck, // Sort, Pi, FVar: not data
+    Proj(u32, u32, Rc<C>),        // structure, field, value
+    Stuck,                        // Sort, Pi, FVar: not data
 }
 
 #[derive(Clone)]
 enum Val {
     Lit(Nat),
     Ctor(u32, Rc<Vec<Level>>, Rc<Vec<Th>>), // constructor, its universes, all its arguments (parameters and fields)
-    Clo(Rc<C>, Env),                       // body of a λ and its environment
-    Pap(u32, Rc<Vec<Level>>, Rc<Vec<Th>>), // constructor, recursor or Nat operation awaiting arguments
-    Data(E),                               // string or byte array literal (Lean 4.38): taken apart only on demand
+    Clo(Rc<C>, Env),                        // body of a λ and its environment
+    Pap(u32, Rc<Vec<Level>>, Rc<Vec<Th>>),  // constructor, recursor or Nat operation awaiting arguments
+    Data(E),                                // string or byte array literal (Lean 4.38): taken apart only on demand
 }
 
 enum Ts {
@@ -106,7 +106,9 @@ impl Part {
             Part::Th(t) => Rc::as_ptr(t) as usize as u64,
             Part::Val(Val::Lit(n)) => n.hash64(),
             Part::Val(Val::Data(e)) => Rc::as_ptr(e) as usize as u64,
-            Part::Val(Val::Ctor(c, _, xs)) | Part::Val(Val::Pap(c, _, xs)) => (*c as u64) ^ (Rc::as_ptr(xs) as usize as u64),
+            Part::Val(Val::Ctor(c, _, xs)) | Part::Val(Val::Pap(c, _, xs)) => {
+                (*c as u64) ^ (Rc::as_ptr(xs) as usize as u64)
+            }
             Part::Val(Val::Clo(b, _)) => Rc::as_ptr(b) as usize as u64,
         }
     }
@@ -175,9 +177,9 @@ pub struct Machine<'a> {
     consts: IntMap<u32, Vec<(Rc<Vec<Level>>, Th)>>, // per constant and universes: the thunk of the value
     closed: IntMap<usize, (E, Rc<C>)>, // per closed subterm (by address; the term is kept alive): its shared thunk
     rules: IntMap<u32, Vec<(u32, Rc<Vec<Level>>, Rc<C>)>>, // per recursor: (constructor, universes, compiled rule)
-    fields: IntMap<usize, (E, Th)>, // per string or byte array literal (by address; kept alive): its first field
+    fields: IntMap<usize, (E, Th)>,    // per string or byte array literal (by address; kept alive): its first field
     memo: IntMap<u64, Vec<(Vec<Part>, Th)>>, // applications of definitions to known values (by hash): their thunk
-    no_levels: Rc<Vec<Level>>, // shared empty lists: `Bool.true` and partial applications are built very often
+    no_levels: Rc<Vec<Level>>,         // shared empty lists: `Bool.true` and partial applications are built very often
     no_args: Rc<Vec<Th>>,
     stack: Vec<Frame>,
 }
@@ -201,7 +203,7 @@ enum St {
     Ret(Val),
 }
 
-impl<'a> Machine<'a> {
+impl Machine<'_> {
     fn compile(&mut self, e: &E) -> Rc<C> {
         Rc::new(match &e.k {
             K::BVar(i) => C::Var(*i),
@@ -219,7 +221,9 @@ impl<'a> Machine<'a> {
                 }
                 args.reverse();
                 let memo = match &h.k {
-                    K::Const(c, _) => matches!(self.env.consts[*c as usize].kind, Kind::Defn(_, _)) && self.nat_op(*c).is_none(),
+                    K::Const(c, _) => {
+                        matches!(self.env.consts[*c as usize].kind, Kind::Defn(_, _)) && self.nat_op(*c).is_none()
+                    }
                     _ => false,
                 };
                 C::App(self.compile_arg(h), args, memo)
@@ -346,7 +350,9 @@ impl<'a> Machine<'a> {
                         Frame::ByteAt(b) => match v {
                             Val::Lit(i) => {
                                 let x = match i.small() {
-                                    Some(k) if (k as usize as u64) == k && (k as usize) < b.len() => b[k as usize] as u64,
+                                    Some(k) if (k as usize as u64) == k && (k as usize) < b.len() => {
+                                        b[k as usize] as u64
+                                    }
                                     _ => 0,
                                 };
                                 St::Ret(Val::Lit(Nat::Small(x)))
@@ -461,7 +467,7 @@ impl<'a> Machine<'a> {
                 } else {
                     let mut v: Vec<Th> = Vec::with_capacity(pargs.len() + n);
                     v.extend(pargs.iter().cloned());
-                    v.extend(args.into_iter());
+                    v.extend(args);
                     v
                 };
                 if full.len() < arity {
@@ -540,7 +546,13 @@ impl<'a> Machine<'a> {
             }
         }
         let body = match &self.env.consts[c as usize].kind {
-            Kind::Defn(v, _) => if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, &self.env.consts[c as usize].ps, ls) },
+            Kind::Defn(v, _) => {
+                if ls.is_empty() || !v.lp() {
+                    v.clone()
+                } else {
+                    inst_lparams(v, &self.env.consts[c as usize].ps, ls)
+                }
+            }
             _ => return Err(()),
         };
         let code = self.compile(&body);
@@ -564,7 +576,8 @@ impl<'a> Machine<'a> {
                 if self.nat_op(c).is_some() {
                     return Ok(St::Ret(Val::Pap(c, ls.clone(), self.no_args.clone())));
                 }
-                let body = if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, &env.consts[c as usize].ps, ls) };
+                let body =
+                    if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, &env.consts[c as usize].ps, ls) };
                 St::Eval(self.compile(&body), None)
             }
             Kind::Ctor(_, _, np, nf) => {
@@ -627,7 +640,9 @@ impl<'a> Machine<'a> {
     #[inline(never)]
     fn nat(&self, op: u32, x: &Nat, y: &Nat) -> R<Val> {
         let env = self.env;
-        let b = |t: bool| Val::Ctor(if t { env.bool_true } else { env.bool_false }, self.no_levels.clone(), self.no_args.clone());
+        let b = |t: bool| {
+            Val::Ctor(if t { env.bool_true } else { env.bool_false }, self.no_levels.clone(), self.no_args.clone())
+        };
         const MAX: usize = 128 * 1024 * 1024;
         let r = match op {
             0 => x.add(y),
@@ -745,7 +760,8 @@ impl<'a> Machine<'a> {
         let code = match found {
             Some(code) => code,
             None => {
-                let rhs = if ls.is_empty() || !rule.rhs.lp() { rule.rhs.clone() } else { inst_lparams(&rule.rhs, &[], ls) };
+                let rhs =
+                    if ls.is_empty() || !rule.rhs.lp() { rule.rhs.clone() } else { inst_lparams(&rule.rhs, &[], ls) };
                 let code = self.compile(&rhs);
                 self.rules.entry(c).or_default().push((cidx as u32, ls.clone(), code.clone()));
                 code
@@ -819,7 +835,7 @@ impl<'a> Machine<'a> {
     }
 }
 
-impl<'a> Machine<'a> {
+impl Machine<'_> {
     // Does the inductive live in `Type`, never in `Prop`? Only then do different constructors prove two terms
     // different: in `Prop`, proof irrelevance makes any two equal.
     fn in_type(&self, ind: u32) -> bool {

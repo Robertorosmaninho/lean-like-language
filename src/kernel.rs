@@ -429,7 +429,8 @@ fn node(k: K, lbr: u32, fv: bool, lp: bool, h: u64) -> E {
         eprintln!("error: term nested too deeply");
         std::process::exit(1);
     }
-    let meta = lbr as u64 | (if fv { FV_BIT } else { 0 }) | (if lp { LP_BIT } else { 0 }) | ((h >> HASH_SHIFT) << HASH_SHIFT);
+    let meta =
+        lbr as u64 | (if fv { FV_BIT } else { 0 }) | (if lp { LP_BIT } else { 0 }) | ((h >> HASH_SHIFT) << HASH_SHIFT);
     Rc::new(Expr { k, meta })
 }
 
@@ -443,7 +444,7 @@ pub enum K {
     Pi(E, E),
     Let(Box<(E, E, E)>), // type, value, body
     Lit(Nat),
-    Str(Rc<String>),   // string literal: `String.ofList [Char.ofNat c, ...]` when it has to be taken apart
+    Str(Rc<String>), // string literal: `String.ofList [Char.ofNat c, ...]` when it has to be taken apart
     Bytes(Rc<Vec<u8>>), // byte array literal (Lean 4.38): `ByteArray.mk (Array.mk [UInt8.ofNat b, ...])`
     Proj(u32, u32, E), // field i of a structure (single-constructor inductive, no indices)
 }
@@ -708,11 +709,7 @@ fn inst_core(e: &E, off: u32, vals: &[E], cache: &mut SCache) -> E {
         K::Pi(t, b) => mk_pi(inst_core(t, off, vals, cache), inst_core(b, off + 1, vals, cache)),
         K::Let(lx) => {
             let (t, v, b) = (&lx.0, &lx.1, &lx.2);
-            mk_let(
-                inst_core(t, off, vals, cache),
-                inst_core(v, off, vals, cache),
-                inst_core(b, off + 1, vals, cache),
-            )
+            mk_let(inst_core(t, off, vals, cache), inst_core(v, off, vals, cache), inst_core(b, off + 1, vals, cache))
         }
         K::Proj(s, i, x) => mk_proj(*s, *i, inst_core(x, off, vals, cache)),
         _ => e.clone(),
@@ -901,11 +898,11 @@ pub const QUOT_LIFT: u8 = 2;
 pub const QUOT_IND: u8 = 3;
 
 pub enum Kind {
-    Axiom,         // also `extern` constants (IO, String primitives)
-    Defn(E, u32),  // value and reducibility hint
-    Thm(E),        // never unfolded (as in Lean 4.37: proofs are irrelevant)
-    Opaque(E),     // checked, never unfolded
-    Quot(u8),      // Quot, Quot.mk, Quot.lift, Quot.ind
+    Axiom,        // also `extern` constants (IO, String primitives)
+    Defn(E, u32), // value and reducibility hint
+    Thm(E),       // never unfolded (as in Lean 4.37: proofs are irrelevant)
+    Opaque(E),    // checked, never unfolded
+    Quot(u8),     // Quot, Quot.mk, Quot.lift, Quot.ind
     Ind(IndVal),
     Ctor(u32, usize, usize, usize), // inductive, index, nparams, nfields
     Rec(RecVal),
@@ -1023,10 +1020,7 @@ impl Env {
     }
 
     pub fn find(&self, name: &str) -> Option<u32> {
-        match self.names.get(name) {
-            Some(i) => Some(*i),
-            None => None,
-        }
+        self.names.get(name).copied()
     }
 
     // Registers a provisional name so that declarations of a block can refer to each other before they are checked;
@@ -1072,7 +1066,12 @@ impl Env {
     // "abc" ~> String.ofList [Char.ofNat 97, Char.ofNat 98, Char.ofNat 99]
     pub fn str_lit_to_ctor(&self, s: &str) -> Option<E> {
         let env = self;
-        if env.string_of_list == NONE || env.list_nil == NONE || env.list_cons == NONE || env.char_ == NONE || env.char_of_nat == NONE {
+        if env.string_of_list == NONE
+            || env.list_nil == NONE
+            || env.list_cons == NONE
+            || env.char_ == NONE
+            || env.char_of_nat == NONE
+        {
             return None;
         }
         let zero = Rc::new(vec![Level::Zero]);
@@ -1092,7 +1091,12 @@ impl Env {
     // `Array.mk UInt8 [UInt8.ofNat b, ...]`: the data of a byte array literal (Lean 4.38).
     pub fn bytes_data(&self, b: &[u8]) -> Option<E> {
         let env = self;
-        if env.array_mk == NONE || env.list_nil == NONE || env.list_cons == NONE || env.uint8 == NONE || env.uint8_of_nat == NONE {
+        if env.array_mk == NONE
+            || env.list_nil == NONE
+            || env.list_cons == NONE
+            || env.uint8 == NONE
+            || env.uint8_of_nat == NONE
+        {
             return None;
         }
         let zero = Rc::new(vec![Level::Zero]);
@@ -1185,7 +1189,14 @@ impl Env {
         Ok(())
     }
 
-    pub fn add_axiom(&mut self, name: &str, lparams: Vec<String>, ps: Vec<u32>, ty: E, check: bool) -> Result<u32, String> {
+    pub fn add_axiom(
+        &mut self,
+        name: &str,
+        lparams: Vec<String>,
+        ps: Vec<u32>,
+        ty: E,
+        check: bool,
+    ) -> Result<u32, String> {
         if check {
             self.check_header(name, &lparams, &ps, &ty)?;
         }
@@ -1213,7 +1224,15 @@ impl Env {
 
     // Checks a declaration with a value (definition, theorem or opaque) and adds it. The value is checked without the
     // constant itself in the environment, so it cannot refer to itself.
-    pub fn add_value(&mut self, name: &str, lparams: Vec<String>, ps: Vec<u32>, ty: E, kind: Kind, check: bool) -> Result<u32, String> {
+    pub fn add_value(
+        &mut self,
+        name: &str,
+        lparams: Vec<String>,
+        ps: Vec<u32>,
+        ty: E,
+        kind: Kind,
+        check: bool,
+    ) -> Result<u32, String> {
         if check {
             self.check_header(name, &lparams, &ps, &ty)?;
             self.check_value(name, lparams.len(), &ps, &ty, &kind)?;
@@ -1278,7 +1297,8 @@ impl Env {
                 _ => return Err("`Eq` is not the expected inductive".to_string()),
             };
             let eq_u = mk_const(eq, Rc::new(vec![u.clone()]));
-            let want_refl = mk_pi(sort_u.clone(), mk_pi(mk_bvar(0), mk_app_n(&eq_u, &[mk_bvar(1), mk_bvar(0), mk_bvar(0)])));
+            let want_refl =
+                mk_pi(sort_u.clone(), mk_pi(mk_bvar(0), mk_app_n(&eq_u, &[mk_bvar(1), mk_bvar(0), mk_bvar(0)])));
             if !ok_ty || !expr_eq(&self.consts[refl as usize].ty, &want_refl) {
                 return Err("`Eq` does not have the expected type".to_string());
             }
@@ -1291,13 +1311,29 @@ impl Env {
         let quot_id = self.consts.len() as u32;
         // Quot.{u} : {α : Sort u} → (α → α → Prop) → Sort u; from Lean 4.38 on `Sort (max 1 u)`, so that quotients of
         // propositions are types
-        let quot_sort = if self.renovated { mk_sort(Level::Max(Rc::new(Level::Succ(Rc::new(Level::Zero))), Rc::new(u.clone()))) } else { sort_u.clone() };
+        let quot_sort = if self.renovated {
+            mk_sort(Level::Max(Rc::new(Level::Succ(Rc::new(Level::Zero))), Rc::new(u.clone())))
+        } else {
+            sort_u.clone()
+        };
         let quot_ty = mk_pi(sort_u.clone(), mk_pi(rel(0), quot_sort));
-        self.push(Const { name: "Quot".to_string(), lparams: us.clone(), ps: Vec::new(), ty: quot_ty, kind: Kind::Quot(QUOT_TYPE) })?;
+        self.push(Const {
+            name: "Quot".to_string(),
+            lparams: us.clone(),
+            ps: Vec::new(),
+            ty: quot_ty,
+            kind: Kind::Quot(QUOT_TYPE),
+        })?;
         let quot = |a: u32, r: u32| mk_app_n(&mk_const(quot_id, lu.clone()), &[mk_bvar(a), mk_bvar(r)]);
         // Quot.mk.{u} : {α : Sort u} → (r : α → α → Prop) → α → Quot r
         let mk_ty = mk_pi(sort_u.clone(), mk_pi(rel(0), mk_pi(mk_bvar(1), quot(2, 1))));
-        let mk_id = self.push(Const { name: "Quot.mk".to_string(), lparams: us.clone(), ps: Vec::new(), ty: mk_ty, kind: Kind::Quot(QUOT_MK) })?;
+        let mk_id = self.push(Const {
+            name: "Quot.mk".to_string(),
+            lparams: us.clone(),
+            ps: Vec::new(),
+            ty: mk_ty,
+            kind: Kind::Quot(QUOT_MK),
+        })?;
         // Quot.lift.{u,v} : {α : Sort u} → {r} → {β : Sort v} → (f : α → β) → (∀ a b, r a b → f a = f b) → Quot r → β
         let eq_v = mk_const(eq, Rc::new(vec![v.clone()]));
         // under α r β f a b (indices: b0 a1 f2 β3 r4 α5), r a b → f a = f b
@@ -1321,7 +1357,13 @@ impl Env {
                 ),
             ),
         );
-        self.push(Const { name: "Quot.lift".to_string(), lparams: uv, ps: Vec::new(), ty: lift_ty, kind: Kind::Quot(QUOT_LIFT) })?;
+        self.push(Const {
+            name: "Quot.lift".to_string(),
+            lparams: uv,
+            ps: Vec::new(),
+            ty: lift_ty,
+            kind: Kind::Quot(QUOT_LIFT),
+        })?;
         // Quot.ind.{u} : {α : Sort u} → {r} → {β : Quot r → Prop} → (∀ a, β (Quot.mk r a)) → ∀ q, β q
         let mk_a = mk_app_n(&mk_const(mk_id, lu.clone()), &[mk_bvar(3), mk_bvar(2), mk_bvar(0)]);
         let ind_ty = mk_pi(
@@ -1330,11 +1372,20 @@ impl Env {
                 rel(0),
                 mk_pi(
                     mk_pi(quot(1, 0), prop.clone()),
-                    mk_pi(mk_pi(mk_bvar(2), mk_app(mk_bvar(1), mk_a)), mk_pi(quot(3, 2), mk_app(mk_bvar(2), mk_bvar(0)))),
+                    mk_pi(
+                        mk_pi(mk_bvar(2), mk_app(mk_bvar(1), mk_a)),
+                        mk_pi(quot(3, 2), mk_app(mk_bvar(2), mk_bvar(0))),
+                    ),
                 ),
             ),
         );
-        self.push(Const { name: "Quot.ind".to_string(), lparams: us, ps: Vec::new(), ty: ind_ty, kind: Kind::Quot(QUOT_IND) })?;
+        self.push(Const {
+            name: "Quot.ind".to_string(),
+            lparams: us,
+            ps: Vec::new(),
+            ty: ind_ty,
+            kind: Kind::Quot(QUOT_IND),
+        })?;
         Ok(())
     }
 
@@ -1430,7 +1481,14 @@ impl Env {
     }
 
     // casesOn params motive indices major minors := rec params motive (λ fields ihs, minor fields) indices major
-    fn build_cases_on(&self, rec_id: u32, nparams: usize, nindices: usize, infos: &[(usize, usize)], rec_ty: &E) -> (E, E) {
+    fn build_cases_on(
+        &self,
+        rec_id: u32,
+        nparams: usize,
+        nindices: usize,
+        infos: &[(usize, usize)],
+        rec_ty: &E,
+    ) -> (E, E) {
         let nminors = infos.len();
         let mut tc = Tc::new(self, 64);
         // open the recursor's type
@@ -1846,7 +1904,11 @@ impl<'a> Tc<'a> {
             // second field of a string, a proof, does not reduce
             match &c.k {
                 K::Str(s) => {
-                    return if st == self.env.string && idx == 0 { Some(mk_bytes(Rc::new(s.as_bytes().to_vec()))) } else { None };
+                    return if st == self.env.string && idx == 0 {
+                        Some(mk_bytes(Rc::new(s.as_bytes().to_vec())))
+                    } else {
+                        None
+                    };
                 }
                 K::Bytes(b) => {
                     return if st == self.env.byte_array && idx == 0 { self.env.bytes_data(b) } else { None };
@@ -2019,7 +2081,8 @@ impl<'a> Tc<'a> {
         // Lean 4.37: large-eliminating iff the recursor has one universe more than the first type of its block (4.38
         // checks the flag of the major premise's type before)
         if !env.renovated
-            && (rv.all.is_empty() || env.consts[rec_c as usize].lparams.len() == env.consts[rv.all[0] as usize].lparams.len())
+            && (rv.all.is_empty()
+                || env.consts[rec_c as usize].lparams.len() == env.consts[rv.all[0] as usize].lparams.len())
         {
             return major.clone();
         }
@@ -2169,10 +2232,14 @@ impl<'a> Tc<'a> {
             5 => return Ok(Some(self.mk_bool(x.eq(&y)))),
             6 => return Ok(Some(self.mk_bool(x.le(&y)))),
             7 => {
-                let k = match y.small() {
-                    Some(k) if k <= u32::MAX as u64 => k,
-                    _ => return Err("the kernel refused to evaluate `Nat.pow` with an exponent that does not fit in 32 bits".to_string()),
-                };
+                let k =
+                    match y.small() {
+                        Some(k) if k <= u32::MAX as u64 => k,
+                        _ => return Err(
+                            "the kernel refused to evaluate `Nat.pow` with an exponent that does not fit in 32 bits"
+                                .to_string(),
+                        ),
+                    };
                 let big = match x.small() {
                     Some(b) => b > 1,
                     None => true,
@@ -2192,7 +2259,10 @@ impl<'a> Tc<'a> {
                 } else {
                     let k = match y.small() {
                         Some(k) if k <= u32::MAX as u64 => k,
-                        _ => return Err("the kernel refused to evaluate `Nat.shiftLeft` with a shift that does not fit in 32 bits".to_string()),
+                        _ => return Err(
+                            "the kernel refused to evaluate `Nat.shiftLeft` with a shift that does not fit in 32 bits"
+                                .to_string(),
+                        ),
                     };
                     if x.size_bytes() + (k as usize) / 8 + 1 > NAT_MAX_SIZE {
                         return Err("the kernel refused a `Nat` numeral larger than the maximum size".to_string());

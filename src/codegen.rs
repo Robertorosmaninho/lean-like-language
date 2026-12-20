@@ -52,9 +52,9 @@ enum Rhs {
 enum Body {
     Let(V, Rhs, Box<Body>),
     If(Atom, Box<Body>, Box<Body>),
-    CaseNat(V, Box<Body>, V, Box<Body>),       // x = 0 ? z : (p := x - 1; s)
-    CaseList(V, Box<Body>, V, V, Box<Body>),   // x = [] ? n : (h :: t := x; c)
-    Print(Atom, bool, Box<Body>),              // IO.println (toString a); bool: a is a Bool
+    CaseNat(V, Box<Body>, V, Box<Body>),     // x = 0 ? z : (p := x - 1; s)
+    CaseList(V, Box<Body>, V, V, Box<Body>), // x = [] ? n : (h :: t := x; c)
+    Print(Atom, bool, Box<Body>),            // IO.println (toString a); bool: a is a Bool
     Ret(Atom),
     Unreachable,
 }
@@ -80,8 +80,8 @@ struct Lower<'a> {
     vtys: &'a mut Vec<Ty>,
     env: Vec<(String, V)>,
     lets: Vec<(V, Rhs)>,
-    depth: usize,                 // 1 at the body's top level; branches are deeper
-    closed: HashMap<String, V>,   // closed terms already computed at the top level, for reuse (CSE)
+    depth: usize,               // 1 at the body's top level; branches are deeper
+    closed: HashMap<String, V>, // closed terms already computed at the top level, for reuse (CSE)
 }
 
 // Closed term: only literals and other closed terms. Lean extracts these terms and computes each one only once.
@@ -125,7 +125,7 @@ fn is_obj(t: &Ty) -> bool {
     matches!(t, Ty::Nat | Ty::List(_))
 }
 
-impl<'a> Lower<'a> {
+impl Lower<'_> {
     fn fresh(&mut self, t: Ty) -> V {
         self.vtys.push(t);
         (self.vtys.len() - 1) as V
@@ -378,10 +378,13 @@ impl<'a> Lower<'a> {
                     Ty::List(e) => (**e).clone(),
                     _ => Ty::Nat,
                 };
-                fields.push((self.fresh(et), match &xty {
-                    Ty::List(e) => (**e).clone(),
-                    _ => Ty::Nat,
-                }));
+                fields.push((
+                    self.fresh(et),
+                    match &xty {
+                        Ty::List(e) => (**e).clone(),
+                        _ => Ty::Nat,
+                    },
+                ));
                 fields.push((self.fresh(xty.clone()), xty.clone()));
             }
             let mut new_rows: Vec<CRow> = Vec::new();
@@ -571,7 +574,7 @@ struct Borrow<'a> {
     fresh: HashSet<V>,
 }
 
-impl<'a> Borrow<'a> {
+impl Borrow<'_> {
     fn walk(&mut self, b: &Body, in_join: bool) {
         match b {
             Body::Let(x, rhs, rest) => {
@@ -582,7 +585,8 @@ impl<'a> Borrow<'a> {
                         atom_var(c, &mut self.req);
                     }
                     Rhs::Call(g, args) => {
-                        let tail_self = *g == self.me && !in_join && matches!(&**rest, Body::Ret(Atom::Var(r)) if r == x);
+                        let tail_self =
+                            *g == self.me && !in_join && matches!(&**rest, Body::Ret(Atom::Var(r)) if r == x);
                         let mut i = 0;
                         while i < args.len() {
                             if let Atom::Var(v) = &args[i] {
@@ -634,7 +638,8 @@ fn infer_borrow(funs: &mut [Fun], vtys: &[Ty]) {
         let mut changed = false;
         let mut fi = 0;
         while fi < funs.len() {
-            let mut bw = Borrow { owned: &owned, me: fi, req: HashSet::new(), parents: Vec::new(), fresh: HashSet::new() };
+            let mut bw =
+                Borrow { owned: &owned, me: fi, req: HashSet::new(), parents: Vec::new(), fresh: HashSet::new() };
             // two passes: the second sees the first one's `req` (for the tail-call rule)
             bw.walk(&funs[fi].body, false);
             bw.walk(&funs[fi].body, false);
@@ -683,7 +688,7 @@ fn infer_borrow(funs: &mut [Fun], vtys: &[Ty]) {
 
 #[derive(Clone)]
 struct St {
-    owned: Vec<V>, // sorted, so the output is deterministic
+    owned: Vec<V>,    // sorted, so the output is deterministic
     token: Option<V>, // cell `ru{x}` available for the next `::` in this branch
 }
 
@@ -735,7 +740,7 @@ fn var(v: V) -> String {
     format!("x{}", v)
 }
 
-impl<'a> Emit<'a> {
+impl Emit<'_> {
     fn line(&mut self, ind: usize, s: &str) {
         let mut i = 0;
         while i < ind {
@@ -1011,7 +1016,9 @@ impl<'a> Emit<'a> {
                 let mut i = 0;
                 while i < args.len() {
                     if owned[i] {
-                        let later = args[i + 1..].iter().any(|b| matches!((b, &args[i]), (Atom::Var(p), Atom::Var(q)) if p == q));
+                        let later = args[i + 1..]
+                            .iter()
+                            .any(|b| matches!((b, &args[i]), (Atom::Var(p), Atom::Var(q)) if p == q));
                         if later {
                             let mut k2 = keep.clone();
                             if let Atom::Var(v) = &args[i] {
@@ -1091,7 +1098,8 @@ impl<'a> Emit<'a> {
         let mut i = 0;
         while i < args.len() {
             if owned[i] {
-                let later = args[i + 1..].iter().any(|b| matches!((b, &args[i]), (Atom::Var(p), Atom::Var(q)) if p == q));
+                let later =
+                    args[i + 1..].iter().any(|b| matches!((b, &args[i]), (Atom::Var(p), Atom::Var(q)) if p == q));
                 let mut k2 = keep.clone();
                 if later {
                     if let Atom::Var(v) = &args[i] {
@@ -1135,11 +1143,8 @@ impl<'a> Emit<'a> {
             sig.push_str("int main(void)");
         } else {
             sig.push_str(format!("static {} {}(", cty(&f.ret), cname(f.name.as_str())).as_str());
-            let ps: Vec<String> = f
-                .params
-                .iter()
-                .map(|p| format!("{} {}", cty(&self.vtys[*p as usize]), var(*p)))
-                .collect();
+            let ps: Vec<String> =
+                f.params.iter().map(|p| format!("{} {}", cty(&self.vtys[*p as usize]), var(*p))).collect();
             if ps.is_empty() {
                 sig.push_str("void");
             } else {
@@ -1189,7 +1194,8 @@ pub fn emit(prog: &Program) -> Result<String, String> {
         if f.ret == Ty::Io && f.name.as_str() != "main" {
             return Err(format!("the C backend only accepts IO in `main` (`{}`)", f.name));
         }
-        let mut lw = Lower { sigs: &sigs, vtys: &mut vtys, env: Vec::new(), lets: Vec::new(), depth: 0, closed: HashMap::new() };
+        let mut lw =
+            Lower { sigs: &sigs, vtys: &mut vtys, env: Vec::new(), lets: Vec::new(), depth: 0, closed: HashMap::new() };
         let mut params: Vec<V> = Vec::new();
         for (n, t) in &f.params {
             let v = lw.fresh(t.clone());

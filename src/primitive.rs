@@ -108,7 +108,10 @@ impl Env {
         let ok = nlparams == 0 && self.nat_std() && self.certify(op, ty, val, name);
         if !ok && !self.trusted {
             if !self.quiet {
-                eprintln!("note: `{}` is not the standard definition: the kernel unfolds it instead of computing it", name);
+                eprintln!(
+                    "note: `{}` is not the standard definition: the kernel unfolds it instead of computing it",
+                    name
+                );
             }
             return None;
         }
@@ -123,7 +126,8 @@ impl Env {
                 return false;
             }
             let bytes = mk_const0(self.byte_array);
-            let want = if op == OP_BYTES_SIZE { mk_pi(bytes, nat.clone()) } else { mk_pi(bytes, mk_pi(nat.clone(), nat)) };
+            let want =
+                if op == OP_BYTES_SIZE { mk_pi(bytes, nat.clone()) } else { mk_pi(bytes, mk_pi(nat.clone(), nat)) };
             return expr_eq(ty, &want) && self.known(name, ty, val);
         }
         let to_bool = op == 5 || op == 6;
@@ -277,7 +281,13 @@ impl Env {
                     for x in [iv.nparams, iv.nindices, iv.nnested, iv.is_rec as usize] {
                         b.extend_from_slice(&(x as u64).to_le_bytes());
                     }
-                    b.extend_from_slice(&[f.impredicative as u8, f.k as u8, f.projs as u8, f.eta as u8, f.large_elim as u8]);
+                    b.extend_from_slice(&[
+                        f.impredicative as u8,
+                        f.k as u8,
+                        f.projs as u8,
+                        f.eta as u8,
+                        f.large_elim as u8,
+                    ]);
                     for i in iv.ctors.iter().chain(iv.all.iter()) {
                         name_bytes(&mut b, &self.consts[*i as usize].name);
                         todo.push(*i);
@@ -327,7 +337,7 @@ struct Hashes<'a> {
     memo: HashMap<usize, [u8; 32]>, // by address: terms are shared
 }
 
-impl<'a> Hashes<'a> {
+impl Hashes<'_> {
     fn expr(&mut self, e: &E, todo: &mut Vec<u32>) -> [u8; 32] {
         let a = Rc::as_ptr(e) as usize;
         if let Some(d) = self.memo.get(&a) {
@@ -446,7 +456,8 @@ pub fn sha256(data: &[u8]) -> [u8; 32] {
         0x5b9cca4f, 0x682e6ff3, 0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
         0xc67178f2,
     ];
-    let mut h: [u32; 8] = [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
+    let mut h: [u32; 8] =
+        [0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab, 0x5be0cd19];
     let mut msg = data.to_vec();
     msg.push(0x80);
     while msg.len() % 64 != 56 {

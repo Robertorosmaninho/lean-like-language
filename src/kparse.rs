@@ -20,7 +20,7 @@ struct P<'a> {
     locals: Vec<String>, // binders in scope; the last one is BVar 0
 }
 
-impl<'a> P<'a> {
+impl P<'_> {
     fn cur(&self) -> &Tok {
         &self.toks[self.pos].tok
     }
@@ -120,9 +120,7 @@ impl<'a> P<'a> {
         match self.cur() {
             Tok::Num(_) => true,
             Tok::Sym(s) => s.as_str() == "(" && self.paren_is_level(),
-            Tok::Ident(s) => {
-                s.as_str() == "max" || s.as_str() == "imax" || self.lparams.iter().any(|p| p == s)
-            }
+            Tok::Ident(s) => s.as_str() == "max" || s.as_str() == "imax" || self.lparams.iter().any(|p| p == s),
             Tok::Eof | Tok::Big(_) => false,
         }
     }
@@ -303,11 +301,7 @@ impl<'a> P<'a> {
             self.expect_sym("}")?;
         }
         if ls.len() != self.env.consts[c as usize].lparams.len() {
-            return self.fail(&format!(
-                "`{}` expects {} universes",
-                s,
-                self.env.consts[c as usize].lparams.len()
-            ));
+            return self.fail(&format!("`{}` expects {} universes", s, self.env.consts[c as usize].lparams.len()));
         }
         Ok(mk_const(c, Rc::new(ls)))
     }

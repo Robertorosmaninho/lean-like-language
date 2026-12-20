@@ -582,7 +582,6 @@ impl Parser {
     }
 }
 
-
 pub fn show_ty(t: &Ty) -> String {
     match t {
         Ty::Nat => "Nat".to_string(),
@@ -636,4 +635,3 @@ pub fn to_mp(p: &Pat) -> Result<MP, String> {
         Pat::Bool(b) => MP::Bool(*b),
     })
 }
-

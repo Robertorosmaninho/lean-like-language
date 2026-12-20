@@ -26,6 +26,8 @@ mod inductive;
 mod interp;
 mod kernel;
 mod kparse;
+mod leanprim;
+mod leanrt;
 mod lex;
 // Rattle reads src/limbs.rt, with its contracts; rustc reads the same code without them.
 #[cfg_attr(not(feature = "rattle"), path = "plain/limbs.rs")]
@@ -187,6 +189,24 @@ fn run() {
             Err(e) => fail(e),
         }
         return;
+    }
+    if args[1].as_str() == "run" && args[2].as_str() == "--primitives" && args.len() == 4 {
+        if let Err(e) = leanrt::list_primitives(args[3].as_str()) {
+            fail(e);
+        }
+        return;
+    }
+    if args[1].as_str() == "run" && args[2].as_str() == "--ir" && args.len() >= 4 {
+        if let Err(e) = leanrt::show_ir(args[3].as_str(), &args[4..]) {
+            fail(e);
+        }
+        return;
+    }
+    if args[1].as_str() == "run" && !args[2].ends_with(".lean") {
+        match leanrt::run_main(args[2].as_str(), args[3..].to_vec()) {
+            Ok(code) => std::process::exit(code),
+            Err(e) => fail(e),
+        }
     }
     let src = match std::fs::read_to_string(args[2].as_str()) {
         Ok(s) => s,

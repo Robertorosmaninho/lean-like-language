@@ -157,7 +157,8 @@ def one(n):
     r = random.Random(n)
     name, lines, names = seeds[r.randrange(len(seeds))]
     m, damage = mutate(lines, names, r)
-    text = ''.join(json.dumps(l, separators=(',', ':'), ensure_ascii=False) + '\n' for l in m)
+    # ASCII with escapes: a seed may hold a lone surrogate, which only an escape can write
+    text = ''.join(json.dumps(l, separators=(',', ':')) + '\n' for l in m)
     if damage and text:
         k = r.randrange(len(text))
         text = text[:k] + r.choice(['', '{', '}', '"', ',', '9' * 30, '\\u0000']) + text[k + 1:]

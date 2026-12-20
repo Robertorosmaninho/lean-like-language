@@ -23,6 +23,7 @@ enum Json {
     Null,
     Bool(bool),
     Num(u64),
+    Big(String), // a number past 64 bits, in decimal: only a name's numeric component can be one
     Str(String),
     Arr(Vec<Json>),
     Obj(Vec<(Cow<'static, str>, Json)>),
@@ -292,18 +293,19 @@ impl Lexer<'_> {
             }
             b'0'..=b'9' => {
                 let start = self.i;
-                let mut v: u64 = 0;
+                let mut v: Option<u64> = Some(0);
                 while self.i < self.s.len() && self.s[self.i].is_ascii_digit() {
-                    v = match v.checked_mul(10).and_then(|x| x.checked_add((self.s[self.i] - b'0') as u64)) {
-                        Some(x) => x,
-                        None => return Err("JSON: number too large".to_string()),
-                    };
+                    let d = (self.s[self.i] - b'0') as u64;
+                    v = v.and_then(|v| v.checked_mul(10)).and_then(|x| x.checked_add(d));
                     self.i += 1;
                 }
                 if self.s[start] == b'0' && self.i > start + 1 {
                     return Err("JSON: a number with a leading zero".to_string());
                 }
-                Ok(Json::Num(v))
+                Ok(match v {
+                    Some(v) => Json::Num(v),
+                    None => Json::Big(String::from_utf8_lossy(&self.s[start..self.i]).into_owned()),
+                })
             }
             _ => Err("JSON: unexpected character".to_string()),
         }
@@ -728,9 +730,13 @@ impl Loader {
             } else {
                 let x = j.field("num")?;
                 let pre = x.idx("pre")?;
-                let n = x.num("i")?;
+                let n = match x.field("i")? {
+                    Json::Num(n) => n.to_string(),
+                    Json::Big(n) => n.clone(),
+                    _ => return Err("field `i` is not a number".to_string()),
+                };
                 if pre == 0 {
-                    format!("{}", n)
+                    n
                 } else {
                     format!("{}.{}", self.name(pre)?, n)
                 }
@@ -1078,6 +1084,7 @@ impl Loader {
             h if keys(h, &["regular"]).is_err() => return Err(format!("`{}`: malformed reducibility hints", name)),
             h => match h.get("regular") {
                 Some(Json::Num(n)) => hint_regular(if *n > u32::MAX as u64 { u32::MAX } else { *n as u32 }),
+                Some(Json::Big(_)) => hint_regular(u32::MAX),
                 _ => return Err(format!("`{}`: malformed reducibility hints", name)),
             },
         })

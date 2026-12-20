@@ -26,7 +26,8 @@ The C tests need GMP (`libgmp-dev` on Debian/Ubuntu, `brew install gmp` on macOS
 - **Measure.** Performance changes include before/after numbers and the command that produced them. If something
   is slower than Lean, open an issue: we treat that as a bug.
 - **Keep it Rattle-friendly.** lll must stay buildable by both `rustc` and Rattle: no external crates, and no
-  `unsafe`.
+  `unsafe`. Code with contracts lives in `.rt` files (`src/limbs.rt`), with its specifications in `specs/` and its
+  proofs in `proofs/`; after editing one, run `scripts/plain.py src/NAME.rt > src/plain/NAME.rs` for rustc.
 - **Small, focused commits** with messages that say what changed and why.
 
 ## Branches and pull requests

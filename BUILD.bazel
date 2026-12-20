@@ -7,5 +7,6 @@ load("@rattle//bazel:rules.bzl", "rattle_binary")
 rattle_binary(
     name = "lll",
     deps = ["@rattle//library/std"],
+    crate_features = ["rattle"],  # read src/limbs.rt, with its contracts
     o3 = True,
 )

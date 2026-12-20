@@ -1,0 +1,68 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- Lemmas about `specs.value`, the number that little-endian base-2⁶⁴ limbs stand for.
+
+from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌^◌, ◌%◌, ◌≤◌, ◌<◌
+from Rattle.lll.specs use value
+from native.Bool use leb, leb-eq-true_iff, leb-eq-false_iff
+from native.List use length, take, get_or, get_elem?, take-suc, length-take_of_le
+from native.Nat use pow-add
+from std.Bool use Bool, true, false, cond, ◌||◌
+from std.List use List, [], ◌++◌, ◌∷◌
+from std.Option use Option, none, some
+from std.Path use ◌≡◌, ap, refl
+
+-- Appending a limb adds it at the next place.
+pub value-snoc : (xs : List ℕ) (s : ℕ) → value (xs ++ [ s ]) ≡ value xs + s * 2 ^ (64 * length xs)
+value-snoc [] s = omega
+value-snoc (x ∷ xs) s =
+  let e : 64 * suc (length xs) ≡ 64 + 64 * length xs = omega in
+  rw (value-snoc xs s, e, pow-add 2 64 (64 * length xs)) omega
+
+-- The limbs below place i + 1 are those below i, and limb i.
+pub value-take-suc : (l : List ℕ) (i : ℕ) → i < length l
+  → value (take (suc i) l) ≡ value (take i l) + get_or l i 0 * 2 ^ (64 * i)
+value-take-suc l i h = rw (take-suc l i 0 h, value-snoc (take i l) (get_or l i 0), length-take_of_le i l (omega)) refl
+
+-- One step of the loop: the carry out of a limb, scaled to the limb's place.
+pub step : (V A B x y s c c' P : ℕ) → s + 2 ^ 64 * c' ≡ x + y + c → V + c * P ≡ A + B
+  → V + s * P + c' * (2 ^ 64 * P) ≡ (A + x * P) + (B + y * P)
+step V A B x y s c c' P h k = omega (ap (λ t. t * P) h)
+
+-- Two overflowing additions make an add-with-carry.
+pub adc : (x y : ℕ) (c : Bool) → x < 2 ^ 64 → y < 2 ^ 64
+  → ((x + y) % 2 ^ 64 + cond c 1 0) % 2 ^ 64
+      + 2 ^ 64 * cond (leb (2 ^ 64) (x + y) || leb (2 ^ 64) ((x + y) % 2 ^ 64 + cond c 1 0)) 1 0
+    ≡ x + y + cond c 1 0
+adc x y c hx hy = grind (leb-eq-true_iff, leb-eq-false_iff)
+
+abbrev unsome : Option ℕ → ℕ
+unsome none = 0
+unsome (some x) = x
+
+abbrev is-some : Option ℕ → ℕ
+is-some none = 0
+is-some (some x) = 1
+
+-- Limb i, as Rattle states an index into a slice.
+pub value-take-elem : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x
+  → value (take (suc i) l) ≡ value (take i l) + x * 2 ^ (64 * i)
+value-take-elem [] i x h = absurd (omega (ap is-some h))
+value-take-elem (y ∷ ys) zero x h = omega (ap unsome h)
+value-take-elem (y ∷ ys) (suc i) x h =
+  let e : 64 * suc i ≡ 64 + 64 * i = omega in
+  rw (value-take-elem ys i x h, e, pow-add 2 64 (64 * i)) omega
+
+-- The invariant of the addition loop holds again after limb i.
+pub preserve : (a b out : List ℕ) (i x y s c c' : ℕ)
+  → value out + c * 2 ^ (64 * i) ≡ value (take i a) + value (take i b)
+  → length out ≡ i
+  → value (take (suc i) a) ≡ value (take i a) + x * 2 ^ (64 * i)
+  → value (take (suc i) b) ≡ value (take i b) + y * 2 ^ (64 * i)
+  → s + 2 ^ 64 * c' ≡ x + y + c
+  → value (out ++ [ s ]) + c' * 2 ^ (64 * suc i) ≡ value (take (suc i) a) + value (take (suc i) b)
+preserve a b out i x y s c c' inv len va vb h =
+  let e : 64 * suc i ≡ 64 + 64 * i = omega in
+  rw (value-snoc out s, len, e, pow-add 2 64 (64 * i), va, vb)
+    (step (value out) (value (take i a)) (value (take i b)) x y s c c' (2 ^ (64 * i)) h inv)

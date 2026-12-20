@@ -106,5 +106,11 @@ definition and then ran out of time.
 - **The type checker's soundness is not proven.** No proof says lll accepts only well-typed terms. The evidence is
   the testing above, and that lll follows the rules of Lean's kernel, which is itself unproven. The
   [lean4lean](https://github.com/digama0/lean4lean) project is working on such a proof for Lean's own kernel.
-- **Next: functional proofs of the riskiest parts, with Rattle's contracts.** These are the native arithmetic first,
-  then the decision procedure for universe levels, then freedom from panics.
+- **Big-number addition is proven correct.** `add_limbs` (`src/limbs.rt`), which the kernel uses to add natural
+  numbers past 64 bits, has a contract that Rattle proves for every input: the limbs it returns stand for the sum of
+  the numbers its arguments stand for (`specs/Lib.antt` defines what limbs stand for; the proofs are in `proofs/`).
+  It is the same code as before, at the same speed. rustc reads `src/plain/limbs.rs`, the file without its contract,
+  which `scripts/plain.py` writes and `scripts/lint.sh` keeps in step.
+- **Next: functional proofs of the riskiest parts, with Rattle's contracts.** The rest of the native arithmetic
+  (subtraction, comparison, multiplication, division), then the decision procedure for universe levels, then
+  freedom from panics.

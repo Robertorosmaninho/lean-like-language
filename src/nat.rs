@@ -24,7 +24,7 @@ fn trim(v: &mut Vec<u64>) {
     }
 }
 
-fn from_limbs(mut v: Vec<u64>) -> Nat {
+pub(crate) fn from_limbs(mut v: Vec<u64>) -> Nat {
     trim(&mut v);
     match v.len() {
         0 => Nat::Small(0),

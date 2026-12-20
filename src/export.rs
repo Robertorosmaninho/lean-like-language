@@ -19,7 +19,7 @@ use std::rc::Rc;
 
 // ------------------------------------------------------------------------------------------- JSON
 
-enum Json {
+pub(crate) enum Json {
     Null,
     Bool(bool),
     Num(u64),
@@ -396,7 +396,7 @@ impl Json {
 // ------------------------------------------------------------------------------------------- loader
 
 // A term line, before its constants are resolved. Levels are indices into `levels`.
-enum Raw {
+pub(crate) enum Raw {
     BVar(u32),
     Sort(u32),
     Const(u32, Vec<u32>), // name, levels
@@ -420,14 +420,14 @@ fn kids(r: &Raw) -> Vec<u32> {
     }
 }
 
-struct Loader {
-    names: Vec<String>,
-    levels: Vec<Level>,                        // universe parameters as Param(name index)
-    built: Vec<Option<E>>,                     // per term line
+pub(crate) struct Loader {
+    pub(crate) names: Vec<String>,
+    pub(crate) levels: Vec<Level>,             // universe parameters as Param(name index)
+    pub(crate) built: Vec<Option<E>>,          // per term line
     deferred: HashMap<usize, Raw>,             // the lines not built yet: they mention a constant declared later
     ulists: HashMap<Vec<u32>, Rc<Vec<Level>>>, // universe lists of constants, shared (most are empty or repeated)
-    env: Env,
-    decls: usize,
+    pub(crate) env: Env,
+    pub(crate) decls: usize,
     trace: bool,
     blocks: Vec<Block>,   // blocks of unsafe or partial definitions still being read
     part: (usize, usize), // this thread checks the proofs of theorems number `part.0` modulo `part.1` (`check_file`)
@@ -684,7 +684,34 @@ impl Loader {
         named && kids(r).iter().all(|k| self.built[*k as usize].is_some())
     }
 
-    fn line(&mut self, j: &Json) -> Result<(), String> {
+    // Adds the next term, whose subterms are the earlier terms its indices name: built now if its constants are
+    // declared, else when a declaration needs it.
+    pub(crate) fn push_term(&mut self, r: Raw) -> Result<(), String> {
+        for k in kids(&r) {
+            if k as usize >= self.built.len() {
+                return Err(format!("term #{} refers to a later term #{}", self.built.len(), k));
+            }
+        }
+        if let Raw::Const(_, ls) = &r {
+            if !self.ulists.contains_key(ls) {
+                let mut v = Vec::with_capacity(ls.len());
+                for l in ls {
+                    v.push(self.level(*l as usize)?);
+                }
+                self.ulists.insert(ls.clone(), Rc::new(v));
+            }
+        }
+        if self.ready(&r) {
+            let e = self.make(&r)?;
+            self.built.push(Some(e));
+        } else {
+            self.deferred.insert(self.built.len(), r);
+            self.built.push(None);
+        }
+        Ok(())
+    }
+
+    pub(crate) fn line(&mut self, j: &Json) -> Result<(), String> {
         // The format version decides which kernel's rules apply, so it must be stated first, and be one lll knows:
         // never guessed (an export claiming an older format is checked with all of that older kernel's rules)
         if let Some(m) = j.get("meta") {
@@ -864,28 +891,7 @@ impl Loader {
                 }
                 _ => return Err("unknown term".to_string()),
             };
-            for k in kids(&r) {
-                if k as usize >= self.built.len() {
-                    return Err(format!("term #{} refers to a later term #{}", i, k));
-                }
-            }
-            if let Raw::Const(_, ls) = &r {
-                if !self.ulists.contains_key(ls) {
-                    let mut v = Vec::with_capacity(ls.len());
-                    for l in ls {
-                        v.push(self.level(*l as usize)?);
-                    }
-                    self.ulists.insert(ls.clone(), Rc::new(v));
-                }
-            }
-            if self.ready(&r) {
-                let e = self.make(&r)?;
-                self.built.push(Some(e));
-            } else {
-                self.deferred.insert(self.built.len(), r);
-                self.built.push(None);
-            }
-            return Ok(());
+            return self.push_term(r);
         }
         if self.trace {
             // LLL_TRACE: name each declaration as it is checked (to find the one a failure or a slowdown comes from)
@@ -1401,7 +1407,7 @@ impl Loader {
 // A string component of a name as written in the name's string, which must tell different names apart: `«a.b»` (one
 // component) is not `a.b` (two). Components that could be confused (a dot, a guillemet, empty, a leading digit like a
 // numeric component) are written between guillemets, with `»` doubled inside.
-fn name_component(c: &str) -> String {
+pub(crate) fn name_component(c: &str) -> String {
     let plain = !c.is_empty()
         && !c.as_bytes()[0].is_ascii_digit()
         && !c.contains('.')
@@ -1476,18 +1482,28 @@ fn rename_level(l: &Level, ps: &[u32]) -> Result<Level, u32> {
 // depends on, or, with no names, every axiom with how many theorems depend on it. The result is the number of
 // declarations checked and the report.
 pub fn check_file(path: &str, jobs: usize, axioms: Option<Vec<String>>) -> Result<(usize, String), String> {
+    in_parts(vec![path.to_string()], jobs, axioms, |p, part, ax| check_part(p[0].as_str(), part, ax))
+}
+
+// The checks of one part, (k, n), which report an error with its position (a line, a declaration) to tell the earliest.
+pub(crate) type PartFn = fn(&[String], (usize, usize), Option<Vec<String>>) -> Result<(usize, String), (usize, String)>;
+
+// Runs `check` on `jobs` threads, one part each (`check_file`), on the same arguments.
+pub(crate) fn in_parts(
+    args: Vec<String>,
+    jobs: usize,
+    axioms: Option<Vec<String>>,
+    check: PartFn,
+) -> Result<(usize, String), String> {
     if jobs <= 1 || std::env::var("LLL_TRACE").is_ok() {
-        return check_part(path, (0, 1), axioms).map_err(|(_, e)| e);
+        return check(&args, (0, 1), axioms).map_err(|(_, e)| e);
     }
     let mut hs = Vec::new();
     let mut axioms = axioms;
     for me in 0..jobs {
-        let p = path.to_string();
+        let a = args.clone();
         let ax = axioms.take(); // the report is the first thread's
-        match std::thread::Builder::new()
-            .stack_size(crate::STACK_SIZE)
-            .spawn(move || check_part(p.as_str(), (me, jobs), ax))
-        {
+        match std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(move || check(&a, (me, jobs), ax)) {
             Ok(h) => hs.push(h),
             Err(_) => return Err("could not start a thread".to_string()),
         }
@@ -1527,21 +1543,7 @@ fn check_part(
         Err(_) => return Err((0, format!("could not read {}", path))),
     };
     let mut rd = std::io::BufReader::with_capacity(1 << 20, file);
-    let mut ld = Loader {
-        names: vec![String::new()],
-        levels: vec![Level::Zero],
-        built: Vec::new(),
-        deferred: HashMap::new(),
-        ulists: HashMap::new(),
-        env: Env::new(),
-        decls: 0,
-        trace: std::env::var("LLL_TRACE").is_ok(),
-        blocks: Vec::new(),
-        part,
-        thms: 0,
-        format_read: false,
-    };
-    ld.env.quiet = part.0 != 0;
+    let mut ld = Loader::new(part);
     let mut lineno = 0;
     let mut line = String::new();
     loop {
@@ -1559,19 +1561,46 @@ fn check_part(
         let j = parse_json(t).map_err(|e| (lineno, format!("line {}: {}", lineno, e)))?;
         ld.line(&j).map_err(|e| (lineno, format!("line {}: {}", lineno, e)))?;
     }
-    if let Some(b) = ld.blocks.first() {
-        return Err((lineno + 1, format!("`{}`: some definitions of its mutual block are missing", b.all[0])));
+    ld.finish(axioms).map_err(|e| (lineno + 1, e))
+}
+
+impl Loader {
+    // Checks `part` = (k, n): the proofs of theorems number k modulo n (`check_file`).
+    pub(crate) fn new(part: (usize, usize)) -> Loader {
+        let mut ld = Loader {
+            names: vec![String::new()],
+            levels: vec![Level::Zero],
+            built: Vec::new(),
+            deferred: HashMap::new(),
+            ulists: HashMap::new(),
+            env: Env::new(),
+            decls: 0,
+            trace: std::env::var("LLL_TRACE").is_ok(),
+            blocks: Vec::new(),
+            part,
+            thms: 0,
+            format_read: false,
+        };
+        ld.env.quiet = part.0 != 0;
+        ld
     }
-    let report = match axioms {
-        None => String::new(),
-        Some(ns) if ns.is_empty() => crate::axioms::summary(&ld.env),
-        Some(ns) => {
-            let mut r = Vec::new();
-            for n in &ns {
-                r.push(crate::axioms::print_axioms(&ld.env, n.as_str()).map_err(|e| (lineno + 1, e))?);
-            }
-            r.join("\n")
+
+    // Once every declaration is read: the number checked and the axiom report `axioms` asks for (`check_file`).
+    pub(crate) fn finish(&self, axioms: Option<Vec<String>>) -> Result<(usize, String), String> {
+        if let Some(b) = self.blocks.first() {
+            return Err(format!("`{}`: some definitions of its mutual block are missing", b.all[0]));
         }
-    };
-    Ok((ld.decls, report))
+        let report = match axioms {
+            None => String::new(),
+            Some(ns) if ns.is_empty() => crate::axioms::summary(&self.env),
+            Some(ns) => {
+                let mut r = Vec::new();
+                for n in &ns {
+                    r.push(crate::axioms::print_axioms(&self.env, n.as_str())?);
+                }
+                r.join("\n")
+            }
+        };
+        Ok((self.decls, report))
+    }
 }

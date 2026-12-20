@@ -13,6 +13,7 @@
 //        lll prelude                    only checks the prelude
 //        lll core FILE                  checks declarations in core syntax, after the prelude
 //        lll export FILE.ndjson         checks a Lean environment exported by `leanexport` (Lean's own declarations)
+//        lll olean MODULE...            checks the modules (names found in LEAN_PATH, or .olean files) and their imports
 //
 // The subset: `def` with parameters and equations (`| p, q => e`), `theorem name : a = b := by decide [+kernel]
 // | by rfl | rfl`, the types Nat, Bool, List T and IO Unit, `if`, `match`, `do` with `IO.println (toString e)`.
@@ -28,6 +29,7 @@ mod kparse;
 mod lex;
 mod machine;
 mod nat;
+mod olean;
 mod prelude;
 mod primitive;
 mod syntax;
@@ -133,13 +135,19 @@ fn run() {
         return;
     }
     if args.len() < 3 {
-        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll export FILE.ndjson [-j N] [--axioms [NAME...]] | lll prelude");
+        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll export FILE.ndjson [-j N] [--axioms [NAME...]] | lll olean MODULE... [-j N] [--axioms [NAME...]] | lll prelude");
         std::process::exit(2);
     }
-    if args[1].as_str() == "export" {
-        let usage = "usage: lll export FILE.ndjson [-j N] [--axioms [NAME...]], N >= 1";
+    if args[1].as_str() == "export" || args[1].as_str() == "olean" {
+        let export = args[1].as_str() == "export";
+        let usage = if export {
+            "usage: lll export FILE.ndjson [-j N] [--axioms [NAME...]], N >= 1"
+        } else {
+            "usage: lll olean MODULE|FILE.olean... [-j N] [--axioms [NAME...]], N >= 1 (modules are found in LEAN_PATH)"
+        };
         let mut jobs = 1;
         let mut axioms = None;
+        let mut targets = vec![args[2].clone()];
         let mut i = 3;
         while i < args.len() {
             if args[i].as_str() == "-j" && axioms.is_none() {
@@ -151,11 +159,22 @@ fn run() {
             } else if args[i].as_str() == "--axioms" && axioms.is_none() {
                 axioms = Some(args[i + 1..].to_vec());
                 break;
+            } else if !export && !args[i].starts_with('-') {
+                targets.push(args[i].clone());
+                i += 1;
             } else {
                 fail(usage.to_string());
             }
         }
-        match export::check_file(args[2].as_str(), jobs, axioms) {
+        if targets[0].starts_with('-') {
+            fail(usage.to_string());
+        }
+        let r = if export {
+            export::check_file(args[2].as_str(), jobs, axioms)
+        } else {
+            olean::check(targets, jobs, axioms)
+        };
+        match r {
             Ok((n, report)) => {
                 println!("ok: {} declarations checked", n);
                 if !report.is_empty() {

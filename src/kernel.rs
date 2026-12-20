@@ -54,29 +54,114 @@ fn ldepth(l: &Level) -> u64 {
     }
 }
 
+// One more than the largest parameter index in l (0 if none).
 fn lnparams(l: &Level) -> u32 {
     match l {
         Level::Zero => 0,
         Level::Param(i) => *i + 1,
         Level::Succ(a) => lnparams(a),
-        Level::Max(a, b) => {
-            let x = lnparams(a);
-            let y = lnparams(b);
+        Level::Max(a, b) | Level::IMax(a, b) => {
+            let (x, y) = (lnparams(a), lnparams(b));
             if x > y {
                 x
             } else {
                 y
             }
+        }
+    }
+}
+
+// The parameters occurring in l, each once.
+fn lparams_of(l: &Level, out: &mut Vec<u32>) {
+    match l {
+        Level::Zero => {}
+        Level::Param(i) => {
+            if !out.contains(i) {
+                out.push(*i);
+            }
+        }
+        Level::Succ(a) => lparams_of(a, out),
+        Level::Max(a, b) | Level::IMax(a, b) => {
+            lparams_of(a, out);
+            lparams_of(b, out);
+        }
+    }
+}
+
+// The parameters occurring in the second argument of some `imax`.
+fn imax_params(l: &Level, out: &mut Vec<u32>) {
+    match l {
+        Level::Zero | Level::Param(_) => {}
+        Level::Succ(a) => imax_params(a, out),
+        Level::Max(a, b) => {
+            imax_params(a, out);
+            imax_params(b, out);
         }
         Level::IMax(a, b) => {
-            let x = lnparams(a);
-            let y = lnparams(b);
-            if x > y {
-                x
+            imax_params(a, out);
+            lparams_of(b, out);
+        }
+    }
+}
+
+// A universe without `imax` is the function max(c, max_p (p + k_p)). Flattens l (under k successors) into the constant c
+// and the offsets k_p; false if an `imax` does not reduce to a `max` or to zero.
+fn lflat(l: &Level, k: u64, c: &mut u64, ps: &mut Vec<(u32, u64)>) -> bool {
+    match l {
+        Level::Zero => {
+            if k > *c {
+                *c = k;
+            }
+            true
+        }
+        Level::Param(p) => {
+            for e in ps.iter_mut() {
+                if e.0 == *p {
+                    if k > e.1 {
+                        e.1 = k;
+                    }
+                    return true;
+                }
+            }
+            ps.push((*p, k));
+            true
+        }
+        Level::Succ(a) => lflat(a, k + 1, c, ps),
+        Level::Max(a, b) => lflat(a, k, c, ps) && lflat(b, k, c, ps),
+        Level::IMax(a, b) => {
+            if level_is_zero(b) {
+                lflat(&Level::Zero, k, c, ps)
+            } else if level_never_zero(b) {
+                lflat(a, k, c, ps) && lflat(b, k, c, ps)
             } else {
-                y
+                false
             }
         }
+    }
+}
+
+// Decides a == b (mode 0) or a >= b (mode 1) for universes without `imax`, exactly: with a = max(c, max_p (p + k_p)),
+// the offset of p is read off by making p large, and the constant matters only above every offset (all parameters 0).
+// None if some `imax` remains.
+fn lcompare_flat(a: &Level, b: &Level, mode: u32) -> Option<bool> {
+    let (mut ca, mut cb) = (0u64, 0u64);
+    let mut pa: Vec<(u32, u64)> = Vec::new();
+    let mut pb: Vec<(u32, u64)> = Vec::new();
+    if !lflat(a, 0, &mut ca, &mut pa) || !lflat(b, 0, &mut cb, &mut pb) {
+        return None;
+    }
+    let low = |c: u64, ps: &Vec<(u32, u64)>| ps.iter().fold(c, |m, e| if e.1 > m { e.1 } else { m });
+    let off = |ps: &Vec<(u32, u64)>, p: u32| ps.iter().find(|e| e.0 == p).map(|e| e.1);
+    for (p, kb) in pb.iter() {
+        match off(&pa, *p) {
+            Some(ka) if ka == *kb || (mode == 1 && ka > *kb) => {}
+            _ => return Some(false),
+        }
+    }
+    if mode == 0 {
+        Some(pa.len() == pb.len() && low(ca, &pa) == low(cb, &pb))
+    } else {
+        Some(low(ca, &pa) >= low(cb, &pb))
     }
 }
 
@@ -110,25 +195,75 @@ fn leval(l: &Level, assign: &[u64]) -> u64 {
     }
 }
 
-// Compares two universes under every assignment of the parameters in 0..=K+1, where K bounds the successors. Since
-// levels are piecewise-linear functions with breakpoints at differences <= K, this decides the relation.
-// mode 0: a == b; mode 1: a >= b.
+// Decides a == b (mode 0) or a >= b (mode 1) for all values of the parameters. Exact: without `imax` by flattening,
+// otherwise by splitting on whether the parameters under `imax` are zero, and as a last resort by enumeration.
 fn lcompare(a: &Level, b: &Level, mode: u32) -> bool {
-    let np = {
-        let x = lnparams(a);
-        let y = lnparams(b);
-        if x > y {
-            x
-        } else {
-            y
+    if let Some(r) = lcompare_flat(a, b, mode) {
+        return r;
+    }
+    // Some `imax u v` depends on whether v is zero: split each parameter p of such a v into p = 0 and p = q + 1 (q
+    // ranging over all universes, under the same name). In every case each such v is then syntactically zero or never
+    // zero, so the comparison is exact.
+    let mut split: Vec<u32> = Vec::new();
+    imax_params(a, &mut split);
+    imax_params(b, &mut split);
+    if !split.is_empty() && split.len() <= 8 {
+        let n = {
+            let x = lnparams(a);
+            let y = lnparams(b);
+            if x > y {
+                x
+            } else {
+                y
+            }
+        };
+        let mut mask: u32 = 0;
+        let mut exact = true;
+        while mask < (1u32 << split.len()) {
+            let mut s: Vec<Level> = Vec::new();
+            let mut i = 0;
+            while i < n {
+                s.push(Level::Param(i));
+                i += 1;
+            }
+            let mut j = 0;
+            while j < split.len() {
+                let p = split[j];
+                s[p as usize] = if mask & (1 << j) == 0 { Level::Zero } else { lsucc(&Level::Param(p)) };
+                j += 1;
+            }
+            match lcompare_flat(&level_inst(a, &s), &level_inst(b, &s), mode) {
+                Some(true) => {}
+                Some(false) => return false,
+                None => {
+                    exact = false;
+                    break;
+                }
+            }
+            mask += 1;
         }
-    } as usize;
-    let k = ldepth(a) + ldepth(b) + 1;
+        if exact {
+            return true;
+        }
+    }
+    lcompare_enum(a, b, mode)
+}
+
+// The reference procedure: every assignment of the n occurring parameters in 0..=n(K+1), where K bounds the
+// successors. Both sides only compare parameters plus offsets at most K with each other and with constants at most K,
+// and test parameters for zero (imax). Sorting any assignment's distinct values and shrinking every gap above K+1
+// (the one from 0 included) to K+1 keeps all those comparisons, and the values then fit in 0..=n(K+1).
+// (Values up to K+1 only, as before, miss cases: `v` and `imax u v` agree there but differ at u = 2, v = 1.)
+fn lcompare_enum(a: &Level, b: &Level, mode: u32) -> bool {
+    let mut ps: Vec<u32> = Vec::new();
+    lparams_of(a, &mut ps);
+    lparams_of(b, &mut ps);
+    let np = ps.len();
+    let k = (np as u64) * (ldepth(a) + ldepth(b) + 1);
     let mut assign: Vec<u64> = Vec::new();
-    let mut i = 0;
-    while i < np {
+    let top = ps.iter().fold(0u32, |m, p| if *p + 1 > m { *p + 1 } else { m });
+    while assign.len() < top as usize {
         assign.push(0);
-        i += 1;
     }
     loop {
         let x = leval(a, &assign);
@@ -143,11 +278,12 @@ fn lcompare(a: &Level, b: &Level, mode: u32) -> bool {
             if j == np {
                 return true;
             }
-            if assign[j] < k {
-                assign[j] += 1;
+            let p = ps[j] as usize;
+            if assign[p] < k {
+                assign[p] += 1;
                 break;
             }
-            assign[j] = 0;
+            assign[p] = 0;
             j += 1;
         }
     }
@@ -160,16 +296,25 @@ pub fn level_eq(a: &Level, b: &Level) -> bool {
     lcompare(a, b, 0)
 }
 
-pub fn level_geq(a: &Level, b: &Level) -> bool {
-    lcompare(a, b, 1)
-}
-
+// Zero under every assignment of the parameters (the Lean kernel's `normalizes_to_zero`; exact, since `imax a b` is
+// zero exactly when `b` is).
 pub fn level_is_zero(l: &Level) -> bool {
-    level_eq(l, &Level::Zero)
+    match l {
+        Level::Zero => true,
+        Level::Param(_) | Level::Succ(_) => false,
+        Level::Max(a, b) => level_is_zero(a) && level_is_zero(b),
+        Level::IMax(_, b) => level_is_zero(b),
+    }
 }
 
+// Nonzero under every assignment (the Lean kernel's `is_not_zero`, also exact).
 pub fn level_never_zero(l: &Level) -> bool {
-    level_geq(l, &lsucc(&Level::Zero))
+    match l {
+        Level::Zero | Level::Param(_) => false,
+        Level::Succ(_) => true,
+        Level::Max(a, b) => level_never_zero(a) || level_never_zero(b),
+        Level::IMax(_, b) => level_never_zero(b),
+    }
 }
 
 pub fn level_inst(l: &Level, s: &[Level]) -> Level {
@@ -2224,5 +2369,51 @@ impl<'a> Tc<'a> {
             }
         }
         false
+    }
+}
+
+#[cfg(test)]
+mod level_tests {
+    use super::*;
+
+    // Small deterministic generator (xorshift), so a failure reproduces.
+    fn next(seed: &mut u64) -> u64 {
+        *seed ^= *seed << 13;
+        *seed ^= *seed >> 7;
+        *seed ^= *seed << 17;
+        *seed
+    }
+
+    fn gen(seed: &mut u64, depth: u32) -> Level {
+        let k = next(seed) % if depth == 0 { 2 } else { 5 };
+        match k {
+            0 => lnum(next(seed) % 3),
+            1 => Level::Param((next(seed) % 3) as u32),
+            2 => lsucc(&gen(seed, depth - 1)),
+            3 => lmax(&gen(seed, depth - 1), &gen(seed, depth - 1)),
+            _ => limax(&gen(seed, depth - 1), &gen(seed, depth - 1)),
+        }
+    }
+
+    // The fast paths (flattening, imax case split) agree with exhaustive enumeration.
+    #[test]
+    fn fast_comparison_matches_enumeration() {
+        let mut seed: u64 = 0x9e3779b97f4a7c15;
+        let mut n = 0;
+        while n < 100000 {
+            let a = gen(&mut seed, 3);
+            let b = if next(&mut seed) % 4 == 0 { a.clone() } else { gen(&mut seed, 3) };
+            let names = vec!["u".to_string(), "v".to_string(), "w".to_string()];
+            for mode in [0u32, 1] {
+                assert!(
+                    lcompare(&a, &b, mode) == lcompare_enum(&a, &b, mode),
+                    "{} vs {} mode {}",
+                    show_level(&a, &names),
+                    show_level(&b, &names),
+                    mode
+                );
+            }
+            n += 1;
+        }
     }
 }

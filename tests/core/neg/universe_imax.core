@@ -1,0 +1,3 @@
+-- `Sort (imax u v)` and `Sort v` agree when v = 0 and when u <= v, but not at u = 2, v = 1: they are different
+-- universes, so this cast must be rejected (an enumeration of values up to 1 only would miss it).
+def cast.{u, v} : Sort (imax u v) -> Sort v := fun (x : Sort (imax u v)) => x

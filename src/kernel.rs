@@ -8,7 +8,7 @@
 // accelerated operations (like GMP in the Lean kernel). Every definition, including the prelude's, goes through here.
 
 use crate::nat::Nat;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 // ------------------------------------------------------------------------------------------- universes
@@ -592,40 +592,48 @@ pub fn head_const(e: &E) -> Option<u32> {
     }
 }
 
+// Structural equality. Terms are graphs, and two copies of one (equal, at different addresses) can be huge as trees, so
+// the pairs of shared nodes found equal are remembered, as in the Lean kernel's `expr_eq_fn`: each pair is compared
+// once. Only equal pairs are kept; a difference ends the comparison, and nearly always shows in the hashes.
 pub fn expr_eq(a: &E, b: &E) -> bool {
+    let mut seen = None;
+    eq_core(a, b, &mut seen)
+}
+
+fn eq_core(a: &E, b: &E, seen: &mut Option<HashSet<(usize, usize)>>) -> bool {
     if Rc::ptr_eq(a, b) {
         return true;
     }
     if a.hash() != b.hash() {
         return false;
     }
-    match (&a.k, &b.k) {
+    let pair = if shared(a) && shared(b) { Some((Rc::as_ptr(a) as usize, Rc::as_ptr(b) as usize)) } else { None };
+    if let (Some(p), Some(s)) = (pair, seen.as_ref()) {
+        if s.contains(&p) {
+            return true;
+        }
+    }
+    let r = match (&a.k, &b.k) {
         (K::BVar(x), K::BVar(y)) => x == y,
         (K::FVar(x), K::FVar(y)) => x == y,
         (K::Sort(x), K::Sort(y)) => x == y,
-        (K::Const(x, xs), K::Const(y, ys)) => {
-            if x != y || xs.len() != ys.len() {
-                return false;
-            }
-            let mut i = 0;
-            while i < xs.len() {
-                if xs[i] != ys[i] {
-                    return false;
-                }
-                i += 1;
-            }
-            true
-        }
-        (K::App(f, x), K::App(g, y)) => expr_eq(f, g) && expr_eq(x, y),
-        (K::Lam(t, x), K::Lam(u, y)) => expr_eq(t, u) && expr_eq(x, y),
-        (K::Pi(t, x), K::Pi(u, y)) => expr_eq(t, u) && expr_eq(x, y),
-        (K::Let(p), K::Let(q)) => expr_eq(&p.0, &q.0) && expr_eq(&p.1, &q.1) && expr_eq(&p.2, &q.2),
+        (K::Const(x, xs), K::Const(y, ys)) => x == y && xs[..] == ys[..],
+        (K::App(f, x), K::App(g, y)) => eq_core(f, g, seen) && eq_core(x, y, seen),
+        (K::Lam(t, x), K::Lam(u, y)) => eq_core(t, u, seen) && eq_core(x, y, seen),
+        (K::Pi(t, x), K::Pi(u, y)) => eq_core(t, u, seen) && eq_core(x, y, seen),
+        (K::Let(p), K::Let(q)) => eq_core(&p.0, &q.0, seen) && eq_core(&p.1, &q.1, seen) && eq_core(&p.2, &q.2, seen),
         (K::Lit(x), K::Lit(y)) => x.eq(y),
         (K::Str(x), K::Str(y)) => x == y,
         (K::Bytes(x), K::Bytes(y)) => x == y,
-        (K::Proj(s, i, x), K::Proj(t, j, y)) => s == t && i == j && expr_eq(x, y),
+        (K::Proj(s, i, x), K::Proj(t, j, y)) => s == t && i == j && eq_core(x, y, seen),
         _ => false,
+    };
+    if r {
+        if let Some(p) = pair {
+            seen.get_or_insert_with(HashSet::new).insert(p);
+        }
     }
+    r
 }
 
 // Substitutions keep sharing: a node with more than one reference is rewritten once per binder depth (like the
@@ -3140,6 +3148,21 @@ impl<'a> Tc<'a> {
 
 #[cfg(test)]
 mod level_tests {
+    // Two copies of `x64` where `x(k+1) = x(k) x(k)`: 2^64 nodes as trees, 64 as graphs (Mathlib's
+    // `colimitLimitToLimitColimit_surjective` made lll compare such copies, at different addresses, for hours).
+    #[test]
+    fn expr_eq_on_graphs() {
+        let copy = |leaf: u32| {
+            let mut x = mk_bvar(leaf);
+            for _ in 0..64 {
+                x = mk_app(x.clone(), x);
+            }
+            x
+        };
+        assert!(expr_eq(&copy(0), &copy(0)));
+        assert!(!expr_eq(&copy(0), &copy(1)));
+    }
+
     use super::*;
 
     // Small deterministic generator (xorshift), so a failure reproduces.

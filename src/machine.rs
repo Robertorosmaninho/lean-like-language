@@ -910,16 +910,14 @@ impl<'a> Machine<'a> {
         };
         match (&x, &y) {
             (Val::Lit(p), Val::Lit(q)) => return Some(p.eq(q)),
-            (Val::Ctor(c, _, _), Val::Ctor(d, _, _)) => {
-                if c != d {
-                    let (ic, id) = (m.ind_of(*c), m.ind_of(*d));
-                    if let (Some(ic), Some(id)) = (ic, id) {
-                        if ic == id && m.in_type(ic) {
-                            return Some(false);
-                        }
+            (Val::Ctor(c, _, _), Val::Ctor(d, _, _)) if c != d => {
+                let (ic, id) = (m.ind_of(*c), m.ind_of(*d));
+                if let (Some(ic), Some(id)) = (ic, id) {
+                    if ic == id && m.in_type(ic) {
+                        return Some(false);
                     }
-                    return None;
                 }
+                return None;
             }
             _ => {}
         }

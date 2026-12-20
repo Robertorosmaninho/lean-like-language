@@ -15,7 +15,10 @@ clippy-driver --edition 2021 src/main.rs -o "${TMPDIR:-/tmp}/lll-clippy.$$" -F u
   $(printf -- '-A clippy::%s ' $allow) || fail=1
 rm -f "${TMPDIR:-/tmp}/lll-clippy.$$"
 if grep -nE '^\s*(extern crate|use (serde|regex|rayon|libc)\b)' src/*.rs; then echo "no external crates"; fail=1; fi
-for f in src/*.rs runtime/* scripts/* tests/run.sh .github/workflows/*.yml BUILD.bazel MODULE.bazel rustfmt.toml; do
+for f in src/*.rt; do  # src/plain/ holds them without their contracts, for rustc
+  python3 scripts/plain.py "$f" | cmp -s - "src/plain/$(basename "${f%.rt}").rs" || { echo "run: scripts/plain.py $f > src/plain/$(basename "${f%.rt}").rs"; fail=1; }
+done
+for f in src/*.rs src/*.rt specs/*.antt proofs/*.antt runtime/* scripts/* tests/run.sh .github/workflows/*.yml BUILD.bazel MODULE.bazel rustfmt.toml; do
   grep -q 'SPDX-License-Identifier: Apache-2.0' "$f" || { echo "$f: missing the SPDX license line"; fail=1; }
 done
 [ $fail = 0 ] && echo "lint ok"

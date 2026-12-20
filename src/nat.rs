@@ -7,6 +7,7 @@
 // Multiplication is schoolbook below `KARATSUBA` limbs and Karatsuba above; division is Knuth's algorithm D
 // (TAOCP vol. 2, 4.3.1). The tests below check them against each other and against the defining identities.
 
+use crate::limbs::add_limbs;
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -45,25 +46,6 @@ fn cmp_limbs(a: &[u64], b: &[u64]) -> i32 {
         }
     }
     0
-}
-
-fn add_limbs(a: &[u64], b: &[u64]) -> Vec<u64> {
-    let (a, b) = if a.len() >= b.len() { (a, b) } else { (b, a) };
-    let mut out = Vec::with_capacity(a.len() + 1);
-    let mut carry = false;
-    let mut i = 0;
-    while i < a.len() {
-        let y = if i < b.len() { b[i] } else { 0 };
-        let (s1, c1) = a[i].overflowing_add(y);
-        let (s2, c2) = s1.overflowing_add(carry as u64);
-        out.push(s2);
-        carry = c1 || c2;
-        i += 1;
-    }
-    if carry {
-        out.push(1);
-    }
-    out
 }
 
 // a -= b, with a >= b as numbers (b's limbs past a's length are zero).
@@ -331,7 +313,7 @@ impl Nat {
     // Truncated subtraction, like `Nat.sub`.
     pub fn sub(&self, o: &Nat) -> Nat {
         if let (Nat::Small(a), Nat::Small(b)) = (self, o) {
-            return Nat::Small(if *a > *b { *a - *b } else { 0 });
+            return Nat::Small(a.saturating_sub(*b));
         }
         if self.cmp(o) <= 0 {
             return Nat::Small(0);

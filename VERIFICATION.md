@@ -16,8 +16,8 @@ says how that is tested, what the tests have found, where lll and Lean differ on
 | Test | Result |
 |---|---|
 | [Lean Kernel Arena](https://arena.lean-lang.org), Lean 4.38.0-rc1 | **444 of 444** expected verdicts (Lean's `leanchecker`: 443) |
-| Lean's `Init` and `Std`, all of Mathlib (707,508 declarations), Anthropic's VP ≠ VNP (719,880) | every declaration accepted, as by Lean |
-| VP ≠ VNP's axioms | the same report as Lean's `#print axioms` |
+| Lean's `Init` and `Std`, all of Mathlib (707,508 declarations), Anthropic's VP ≠ VNP (719,880), the Lean proof of the Riemann hypothesis, compact edition (770,254) | every declaration accepted, as by Lean |
+| The axioms of VP ≠ VNP and of the Riemann hypothesis's five main theorems | the same report as Lean's `#print axioms` |
 | `tests/run.sh` | 49 files and tampered exports that must be rejected, each for its reason |
 
 CI runs the whole arena and the suite on every change, on Linux and macOS, and again with overflow checks and debug
@@ -106,5 +106,11 @@ definition and then ran out of time.
 - **The type checker's soundness is not proven.** No proof says lll accepts only well-typed terms. The evidence is
   the testing above, and that lll follows the rules of Lean's kernel, which is itself unproven. The
   [lean4lean](https://github.com/digama0/lean4lean) project is working on such a proof for Lean's own kernel.
-- **Next: functional proofs of the riskiest parts, with Rattle's contracts.** These are the native arithmetic first,
-  then the decision procedure for universe levels, then freedom from panics.
+- **Big-number addition is proven correct.** `add_limbs` (`src/limbs.rt`), which the kernel uses to add natural
+  numbers past 64 bits, has a contract that Rattle proves for every input: the limbs it returns stand for the sum of
+  the numbers its arguments stand for (`specs/Lib.antt` defines what limbs stand for; the proofs are in `proofs/`).
+  It is the same code as before, at the same speed. rustc reads `src/plain/limbs.rs`, the file without its contract,
+  which `scripts/plain.py` writes and `scripts/lint.sh` keeps in step.
+- **Next: functional proofs of the riskiest parts, with Rattle's contracts.** The rest of the native arithmetic
+  (subtraction, comparison, multiplication, division), then the decision procedure for universe levels, then
+  freedom from panics.

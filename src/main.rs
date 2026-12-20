@@ -27,6 +27,9 @@ mod interp;
 mod kernel;
 mod kparse;
 mod lex;
+// Rattle reads src/limbs.rt, with its contracts; rustc reads the same code without them.
+#[cfg_attr(not(feature = "rattle"), path = "plain/limbs.rs")]
+mod limbs;
 mod machine;
 mod nat;
 mod olean;

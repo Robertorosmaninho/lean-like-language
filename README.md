@@ -32,6 +32,9 @@ than checking once:
 - 📚 **All of Mathlib**, 707,508 declarations, re-checked 2× faster than Lean's `leanchecker`.
 - ⚡ **2× faster** on Lean's standard library and on Anthropic's [VP ≠ VNP](https://github.com/anthropics/formal-math/tree/main/vp-vnp)
   formalization (719,880 declarations).
+- 🔢 **The Lean proof of the Riemann hypothesis**, [compact edition](https://github.com/lsernau/grh-lean)
+  (770,254 declarations with its part of Mathlib), re-checked independently in 873 s against Lean's 1,710 s, with
+  the same three axioms.
 - 🏟️ **444 of 444** on the [Lean Kernel Arena](https://arena.lean-lang.org), 11× faster than `leanchecker`,
   and never slower on any test. It also rejects the one bad test `leanchecker` accepts by design: a prelude whose
   `Nat.add` is not addition.
@@ -39,12 +42,14 @@ than checking once:
   with a call-by-need machine where Lean substitutes.
 - 🛡️ **Proved memory-safe.** Rattle proves the compiled binary free of memory errors and undefined behavior: no
   segfault, no buffer overflow, no use-after-free, by proof rather than by testing. No `unsafe`, no dependencies.
+  Its big-number addition is proved correct too, for every input: the first of the kernel's functional proofs.
 
 | Lean's own checker vs lll (same machine, one thread) | `leanchecker` | lll | |
 |---|---:|---:|---:|
 | All of Mathlib | 956 s | **477 s** | 2.0× |
 | Lean's `Init` + `Std` | 54.9 s | **27.6 s** | 2.0× |
 | Anthropic's VP ≠ VNP | 986 s | **491 s** | 2.0× |
+| The Riemann hypothesis, compact edition | 1,710 s | **873 s** | 2.0× |
 | Lean Kernel Arena, 444 tests | 407 s, 443 right | **37 s, 444 right** | 11.1× |
 
 CPU time on an Intel i9-13900K. Every number, how it was measured and how to

@@ -1,0 +1,12 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The definitions that lll's contracts use.
+
+from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌
+from std.List use List, [], ◌∷◌
+
+-- The number that little-endian base-2⁶⁴ limbs stand for.
+abbrev pub value : List ℕ → ℕ
+value [] = 0
+value (x ∷ rest) = x + 2 ^ 64 * value rest

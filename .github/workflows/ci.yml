@@ -76,7 +76,9 @@ jobs:
       - name: Install Lean 4.38.0-rc1 (for leanchecker)
         run: |
           curl -fsSL https://raw.githubusercontent.com/leanprover/elan/master/elan-init.sh | sh -s -- -y --no-modify-path --default-toolchain leanprover/lean4:v4.38.0-rc1
-          echo "ORACLE=$(~/.elan/bin/elan which leanchecker)" >> "$GITHUB_ENV"
+          ~/.elan/bin/elan toolchain install leanprover/lean4:v4.38.0-rc1  # elan-init only names it
+          oracle=$(~/.elan/bin/elan which leanchecker)
+          test -x "$oracle" && echo "ORACLE=$oracle" >> "$GITHUB_ENV"
       - name: Fetch the arena (the seeds)
         run: |
           mkdir "$RUNNER_TEMP/arena" && curl -fsSL https://arena.lean-lang.org/lean-arena-tests.tar.gz | tar xz -C "$RUNNER_TEMP/arena"

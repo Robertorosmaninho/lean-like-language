@@ -16,8 +16,12 @@ also checked by `leanchecker --from-export`, and every disagreement is saved:
   crash         lll exited otherwise
   hang          lll ran past the timeout, and Lean did not (or there is no oracle)
 
-Exits 1 if any was found. Mutants on which both time out are dropped: renaming `Nat.add` makes any checker unfold
-big numbers in unary.
+Exits 1 if any was found. Two kinds of mutants are left out, where the checkers differ by design:
+
+- Renaming a constant Lean's kernel knows by name (`Nat.add`, `Bool.true`, `Eq`...): Lean keeps computing with the
+  name, so it rejects a consistent renaming of `Bool`; lll certifies those definitions by what they are.
+- A mutant on which lll says it unfolds a `Nat` operation that is not the standard definition, and runs out of time:
+  lll does not compute natively with a definition it cannot certify, where Lean trusts the name.
 """
 import concurrent.futures as cf
 import gzip
@@ -48,8 +52,33 @@ for p in sorted(paths):
         continue  # big exports make slow mutants: the small ones cover the same rules
     if ORACLE and 'nat-add-native' in p:
         continue  # leanchecker trusts the prelude's `Nat.add` by design, so it disagrees with lll there on purpose
-    text = (gzip.open(p, 'rt', encoding='utf-8') if p.endswith('.gz') else open(p, encoding='utf-8')).read()
-    seeds.append((os.path.basename(p).split('.ndjson')[0], [json.loads(l) for l in text.splitlines() if l.strip()]))
+    try:
+        text = (gzip.open(p, 'rt', encoding='utf-8') if p.endswith('.gz') else open(p, encoding='utf-8')).read()
+        seeds.append((os.path.basename(p).split('.ndjson')[0], [json.loads(l) for l in text.splitlines() if l.strip()]))
+    except ValueError:
+        pass  # an arena test of malformed JSON: nothing to mutate
+if not seeds:
+    sys.exit('no seeds')
+# the constants Lean's kernel refers to by name, and their prefixes
+KNOWN = set()
+for n in ('Nat.zero Nat.succ Nat.add Nat.sub Nat.mul Nat.div Nat.mod Nat.gcd Nat.beq Nat.ble Nat.land Nat.lor Nat.xor '
+          'Nat.shiftLeft Nat.shiftRight Nat.pow Nat.log2 Bool.true Bool.false Eq.refl Quot.mk Quot.lift Quot.ind '
+          'String.mk String.ofList Char.ofNat List.nil List.cons ByteArray.mk UInt8.ofNat Array.mk').split():
+    parts = n.split('.')
+    KNOWN.update('.'.join(parts[:k]) for k in range(1, len(parts) + 1))
+
+
+def table(lines):
+    names = {0: ''}
+    for o in lines:
+        if 'in' in o:
+            x = o.get('str') or o.get('num') or {}
+            pre = names.get(x.get('pre'), '?')
+            names[o['in']] = (pre + '.' if pre else '') + str(x.get('str', x.get('i')))
+    return names
+
+
+seeds = [(n, lines, table(lines)) for n, lines in seeds]
 for d in BAD + ('tmp',):
     os.makedirs(os.path.join(out, d), exist_ok=True)
 
@@ -71,11 +100,13 @@ def put(x, path, v):
     x[path[-1]] = v
 
 
-def mutate(lines, r):
+def mutate(lines, names, r):
     lines = json.loads(json.dumps(lines))
     damage = False
     for _ in range(r.randint(1, 3)):
         op, i = r.random(), r.randrange(len(lines))
+        if names.get(lines[i].get('in')) in KNOWN:
+            continue
         if op < 0.55:
             fs = list(leaves(lines[i]))
             if not fs:
@@ -118,14 +149,14 @@ def run(cmd):
     try:
         p = subprocess.run(cmd, capture_output=True, timeout=TIMEOUT)
         return p.returncode, (p.stderr or p.stdout).decode(errors='replace')[-400:]
-    except subprocess.TimeoutExpired:
-        return None, ''
+    except subprocess.TimeoutExpired as e:
+        return None, (e.stderr or b'').decode(errors='replace')[-400:]
 
 
 def one(n):
     r = random.Random(n)
-    name, lines = seeds[r.randrange(len(seeds))]
-    m, damage = mutate(lines, r)
+    name, lines, names = seeds[r.randrange(len(seeds))]
+    m, damage = mutate(lines, names, r)
     text = ''.join(json.dumps(l, separators=(',', ':'), ensure_ascii=False) + '\n' for l in m)
     if damage and text:
         k = r.randrange(len(text))
@@ -135,6 +166,8 @@ def one(n):
         fh.write(text)
     code, msg = run([lll, 'export', f])
     mine = {0: 'accept', 1: 'reject', None: 'hang'}.get(code, 'crash')
+    if mine == 'hang' and 'is not the standard definition' in msg:
+        mine = 'slow-nonstandard-nat'
     kind = mine if mine in ('crash', 'hang') and not ORACLE else 'fine'
     if ORACLE and mine != 'crash':
         lcode, lmsg = run([ORACLE, '--from-export', f])

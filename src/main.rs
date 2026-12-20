@@ -17,6 +17,7 @@
 // The subset: `def` with parameters and equations (`| p, q => e`), `theorem name : a = b := by decide [+kernel]
 // | by rfl | rfl`, the types Nat, Bool, List T and IO Unit, `if`, `match`, `do` with `IO.println (toString e)`.
 
+mod axioms;
 mod codegen;
 mod elab;
 mod export;
@@ -132,20 +133,35 @@ fn run() {
         return;
     }
     if args.len() < 3 {
-        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll export FILE.ndjson [-j N] | lll prelude");
+        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll export FILE.ndjson [-j N] [--axioms [NAME...]] | lll prelude");
         std::process::exit(2);
     }
     if args[1].as_str() == "export" {
-        let jobs = match args.get(3).map(|s| s.as_str()) {
-            None => 1,
-            Some("-j") => match args.get(4).and_then(|n| n.parse::<usize>().ok()) {
-                Some(n) if n >= 1 && args.len() == 5 => n,
-                _ => fail("usage: lll export FILE.ndjson [-j N], N >= 1".to_string()),
-            },
-            Some(_) => fail("usage: lll export FILE.ndjson [-j N]".to_string()),
-        };
-        match export::check_file(args[2].as_str(), jobs) {
-            Ok(n) => println!("ok: {} declarations checked", n),
+        let usage = "usage: lll export FILE.ndjson [-j N] [--axioms [NAME...]], N >= 1";
+        let mut jobs = 1;
+        let mut axioms = None;
+        let mut i = 3;
+        while i < args.len() {
+            if args[i].as_str() == "-j" && axioms.is_none() {
+                jobs = match args.get(i + 1).and_then(|n| n.parse::<usize>().ok()) {
+                    Some(n) if n >= 1 => n,
+                    _ => fail(usage.to_string()),
+                };
+                i += 2;
+            } else if args[i].as_str() == "--axioms" && axioms.is_none() {
+                axioms = Some(args[i + 1..].to_vec());
+                break;
+            } else {
+                fail(usage.to_string());
+            }
+        }
+        match export::check_file(args[2].as_str(), jobs, axioms) {
+            Ok((n, report)) => {
+                println!("ok: {} declarations checked", n);
+                if !report.is_empty() {
+                    println!("{}", report);
+                }
+            }
             Err(e) => fail(e),
         }
         return;

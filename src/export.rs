@@ -1118,23 +1118,33 @@ fn rename_level(l: &Level, ps: &[u32]) -> Result<Level, u32> {
 // proofs of a share of the theorems (which take most of the time, and which nothing else depends on but by their
 // types): every proof is checked once, and the file is accepted if every thread accepts it. Of the errors, the
 // earliest is reported, as with one thread.
-pub fn check_file(path: &str, jobs: usize) -> Result<usize, String> {
+//
+// `axioms`, if given, asks for a report once the file is checked (`axioms.rs`): the axioms each of the named constants
+// depends on, or, with no names, every axiom with how many theorems depend on it. The result is the number of
+// declarations checked and the report.
+pub fn check_file(path: &str, jobs: usize, axioms: Option<Vec<String>>) -> Result<(usize, String), String> {
     if jobs <= 1 || std::env::var("LLL_TRACE").is_ok() {
-        return check_part(path, (0, 1)).map_err(|(_, e)| e);
+        return check_part(path, (0, 1), axioms).map_err(|(_, e)| e);
     }
     let mut hs = Vec::new();
+    let mut axioms = axioms;
     for me in 0..jobs {
         let p = path.to_string();
-        match std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(move || check_part(p.as_str(), (me, jobs))) {
+        let ax = axioms.take(); // the report is the first thread's
+        match std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(move || check_part(p.as_str(), (me, jobs), ax)) {
             Ok(h) => hs.push(h),
             Err(_) => return Err("could not start a thread".to_string()),
         }
     }
-    let mut n = 0;
+    let mut n = (0, String::new());
     let mut first: Option<(usize, String)> = None;
-    for h in hs {
+    for (i, h) in hs.into_iter().enumerate() {
         match h.join() {
-            Ok(Ok(k)) => n = k,
+            Ok(Ok(k)) => {
+                if i == 0 {
+                    n = k;
+                }
+            }
             Ok(Err((l, e))) => {
                 if first.as_ref().map_or(true, |f| l < f.0) {
                     first = Some((l, e));
@@ -1150,7 +1160,7 @@ pub fn check_file(path: &str, jobs: usize) -> Result<usize, String> {
 }
 
 // The errors come with the line they are on, to tell the earliest.
-fn check_part(path: &str, part: (usize, usize)) -> Result<usize, (usize, String)> {
+fn check_part(path: &str, part: (usize, usize), axioms: Option<Vec<String>>) -> Result<(usize, String), (usize, String)> {
     use std::io::BufRead;
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
@@ -1191,5 +1201,16 @@ fn check_part(path: &str, part: (usize, usize)) -> Result<usize, (usize, String)
     if let Some(b) = ld.blocks.first() {
         return Err((lineno + 1, format!("`{}`: some definitions of its mutual block are missing", b.all[0])));
     }
-    Ok(ld.decls)
+    let report = match axioms {
+        None => String::new(),
+        Some(ns) if ns.is_empty() => crate::axioms::summary(&ld.env),
+        Some(ns) => {
+            let mut r = Vec::new();
+            for n in &ns {
+                r.push(crate::axioms::print_axioms(&ld.env, n.as_str()).map_err(|e| (lineno + 1, e))?);
+            }
+            r.join("\n")
+        }
+    };
+    Ok((ld.decls, report))
 }

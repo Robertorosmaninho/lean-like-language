@@ -42,6 +42,11 @@ tamper 's/"natVal":"125"/"natVal":"126"/' "1000 >>> 3 = 126"
 tamper 's/"strVal":"hi"/"strVal":"ho"/' "string literal"
 tamper 's/"k":true/"k":false/' "recursor without K"
 tamper 's/"nfields":2/"nfields":3/' "recursor rule"
+# unsafe declarations (export/Unsafe.lean): accepted as unsafe; as safe ones, not (self-reference, negative occurrence)
+gzip -dc export/unsafe.ndjson.gz >"$tmp/feat.ndjson"
+check ok "export/unsafe" "$lll" export "$tmp/feat.ndjson"
+tamper 's/"safety":"unsafe"/"safety":"safe"/g' "unsafe definitions taken as safe"
+tamper 's/"isUnsafe":true/"isUnsafe":false/g' "unsafe inductive taken as safe"
 # Lean 4.38 exports from the Lean Kernel Arena (arena/README.md)
 for f in arena/good/*.ndjson.gz arena/bad/*.ndjson.gz; do
   gzip -dc "$f" >"$tmp/arena.ndjson"

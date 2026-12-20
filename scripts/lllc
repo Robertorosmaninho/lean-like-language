@@ -4,18 +4,21 @@
 # lllc: compiles the C emitted by `lll c` into an executable (the role of `leanc`).
 # With the Lean toolchain installed (elan), it uses the same clang, the same sysroot (Lean's glibc and libgmp.a) and the
 # same codegen flags as `leanc`, so the comparison measures the same C compiler. It only skips linking the Lean
-# libraries (libLean, libInit...), which lll code does not use. Without Lean, it uses the system `cc`.
+# libraries (libLean, libInit...), which lll code does not use. Without Lean, or off Linux (the flags below are Linux
+# ones), it uses the system `cc`.
 # Usage: lllc INPUT.c -o OUTPUT [extra flags]
 set -euo pipefail
 here="$(cd "$(dirname "$0")/.." && pwd)"
 flags=(-O3 -fstack-clash-protection -ffp-contract=off -fdata-sections -ffunction-sections -fPIC -fvisibility=hidden
        -I "$here/runtime")
 t=""
-for d in "$HOME"/.elan/toolchains/*/; do [ -x "$d/bin/clang" ] && [ -f "$d/lib/libgmp.a" ] && t=${d%/}; done
+if [ "$(uname -s)" = Linux ]; then
+  for d in "$HOME"/.elan/toolchains/*/; do [ -x "$d/bin/clang" ] && [ -f "$d/lib/libgmp.a" ] && t=${d%/}; done
+fi
 if [ -n "${LLL_CC:-}" ] || [ -z "$t" ]; then
   libs=()
   for d in /opt/homebrew /usr/local; do [ -d "$d/lib" ] && libs+=(-L "$d/lib"); done
-  exec "${LLL_CC:-cc}" "${flags[@]}" "$@" "${libs[@]}" -lgmp
+  exec "${LLL_CC:-cc}" "${flags[@]}" "$@" "${libs[@]}" -lgmp -Wno-unused-command-line-argument
 fi
 exec "$t/bin/clang" "${flags[@]}" --sysroot "$t" -nostdinc -isystem "$t/include/clang" "$@" \
   -fuse-ld=lld -L "$t/lib" -L "$t/lib/glibc" -lc -lc_nonshared -Wl,--as-needed -l:ld.so -Wl,--no-as-needed \

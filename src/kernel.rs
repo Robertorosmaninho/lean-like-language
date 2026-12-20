@@ -522,7 +522,7 @@ pub fn mk_let(t: E, v: E, b: E) -> E {
 pub fn mk_lit(n: Nat) -> E {
     let h = match &n {
         Nat::Small(x) => mix(59, *x),
-        Nat::Big(v) => mix(61, v.len() as u64),
+        Nat::Big(_) => mix(61, n.hash64()),
     };
     node(K::Lit(n), 0, false, false, h)
 }

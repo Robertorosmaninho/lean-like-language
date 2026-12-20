@@ -1055,7 +1055,7 @@ impl Block {
             }
             let major_ty = mk_app_n(&mk_app_n(&self.ind_const(d_idx), &self.param_exprs()), &idx);
             let major = self.fvar(major_ty);
-            let c_ty = self.mk_pi(&idx, &self.mk_pi(&[major.clone()], &mk_sort(self.elim_level.clone())));
+            let c_ty = self.mk_pi(&idx, &self.mk_pi(std::slice::from_ref(&major), &mk_sort(self.elim_level.clone())));
             let c = self.fvar(c_ty);
             motives.push(c);
             indices.push(idx);

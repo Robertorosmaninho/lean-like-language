@@ -313,7 +313,7 @@ impl Nat {
     // Truncated subtraction, like `Nat.sub`.
     pub fn sub(&self, o: &Nat) -> Nat {
         if let (Nat::Small(a), Nat::Small(b)) = (self, o) {
-            return Nat::Small(if *a > *b { *a - *b } else { 0 });
+            return Nat::Small(a.saturating_sub(*b));
         }
         if self.cmp(o) <= 0 {
             return Nat::Small(0);

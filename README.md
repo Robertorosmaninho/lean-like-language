@@ -41,7 +41,8 @@ ok: 1 definitions checked, 1 theorems proved
   argument and a test that would catch it breaking.
 - 📚 **Checks Lean's own libraries.** `lll export` reads the kernel export format of Lean's `leanexport` and
   re-checks every declaration, inductive types and recursors included: all of Lean's `Init` (62,454 declarations)
-  passes, 2.4× faster than Lean's own `leanchecker`.
+  passes, 2.4× faster than Lean's own `leanchecker`. It also passes all 444 tests of the
+  [Lean Kernel Arena](https://arena.lean-lang.org) (Lean 4.38), the bad ones included.
 - 🎯 **Honest comparisons.** lll elaborates your file into the same kernel terms Lean 4.37 produces (`casesOn`,
   `brecOn`, `Decidable` instances…) and checks them the same way. No shortcuts: if the proof is false, the kernel
   rejects it.
@@ -130,6 +131,9 @@ The pipeline mirrors Lean 4.37's:
    exactly. The prelude (`prelude.rs`) is written in the kernel language and checked on every run.
 4. **Lean export reader** (`export.rs`). Reads `leanexport`'s NDJSON and replays every declaration through the
    kernel in order. For an inductive block, lll generates the recursors itself and checks they match Lean's.
+   Exports in format 3.2.0 are checked with Lean 4.38's kernel: inductive types carry flags (impredicative, K,
+   projections, eta, large elimination) that the kernel checks rather than derives, `Quot` lives in
+   `Sort (max 1 u)`, unit-like types may have fields, and strings are taken apart into byte arrays.
 5. **Call-by-need fast path** (`machine.rs`). Proofs by `decide` end in equalities between closed terms. Lean
    reduces them by substitution; lll evaluates them with a lazy Krivine machine, in the spirit of Coq's lazy
    reduction and of normalization by evaluation in [smalltt](https://github.com/AndrasKovacs/smalltt):
@@ -149,6 +153,11 @@ A proof checker is only as good as its "no". lll's rules:
 - **The fast path never weakens the kernel.** It says "equal" only when both sides reduce to the same literal or to
   the same constructor with equal fields. It says "different" only for distinct literals, or distinct constructors
   of a type outside `Prop`, where proof irrelevance cannot make them equal. Anything else goes to the full kernel.
+- **Native arithmetic only for the real operations.** The kernel computes `Nat.add 2 2` with big-number arithmetic
+  rather than unfolding it, which is only sound if the definition called `Nat.add` is addition. `primitive.rs`
+  certifies each operation when it is declared: the structural ones by their recurrence equations, checked
+  definitionally on variables; the well-founded ones (`div`, `mod`, `gcd`, bitwise) by a SHA-256 fingerprint of
+  the definition and everything it depends on, against Lean releases. Anything else is unfolded like any definition.
 - **Every rule has a test that must fail.** `tests/core/neg` and `tests/neg` hold false theorems, ill-typed terms
   and non-terminating definitions, all of which must be rejected. For example, two proofs in `Prop` built with
   different constructors must be accepted as equal, while the same shape in `Type` must be rejected.
@@ -202,6 +211,8 @@ The suite checks:
 - a Lean export (`tests/export`): mutual and nested inductive types, structure eta, the quotient, string literals,
   `Nat` operations and K-like reduction must check, and tampered copies (a wrong value, a wrong recursor) must be
   rejected;
+- Lean 4.38 exports from the Lean Kernel Arena (`tests/arena`), one per mistake lll made on the way to passing all
+  of it; `scripts/arena.sh "$PWD/lll"` runs the whole arena;
 - that every native binary prints exactly what `lll run` prints, using a debug runtime that fails on leaked memory.
 
 ## Contributing

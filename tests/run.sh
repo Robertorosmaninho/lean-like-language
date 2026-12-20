@@ -42,5 +42,11 @@ tamper 's/"natVal":"125"/"natVal":"126"/' "1000 >>> 3 = 126"
 tamper 's/"strVal":"hi"/"strVal":"ho"/' "string literal"
 tamper 's/"k":true/"k":false/' "recursor without K"
 tamper 's/"nfields":2/"nfields":3/' "recursor rule"
+# Lean 4.38 exports from the Lean Kernel Arena (arena/README.md)
+for f in arena/good/*.ndjson.gz arena/bad/*.ndjson.gz; do
+  gzip -dc "$f" >"$tmp/arena.ndjson"
+  case $f in arena/good/*) want=ok ;; *) want=error ;; esac
+  check $want "$f" "$lll" export "$tmp/arena.ndjson"
+done
 [ $fail = 0 ] && echo "all tests passed"
 exit $fail

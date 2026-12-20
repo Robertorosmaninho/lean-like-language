@@ -10,3 +10,6 @@ Copyright (c) Microsoft Corporation, Lean FRO, LLC and other contributors.
 
 Binaries built with Rattle (https://github.com/anthropics/rattle) include Rattle's standard library, which is
 licensed under the Apache License 2.0; see Rattle's LICENSE and NOTICE files.
+
+tests/arena holds tests of the Lean Kernel Arena (https://github.com/leanprover/lean-kernel-arena), licensed under the
+Apache License 2.0; they are exports of Lean 4 declarations.

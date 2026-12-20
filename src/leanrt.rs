@@ -16,7 +16,7 @@
 
 use crate::leanprim;
 use crate::nat::Nat;
-use crate::olean::ir::{Arg, Body, Decl, End, Expr, Kind, Program, Stmt, Ty, Var};
+use crate::olean::ir::{Arg, Body, CtorInfo, Decl, End, Expr, Kind, Program, Stmt, Ty, Var};
 use std::collections::HashMap;
 use std::io::Write;
 use std::rc::Rc;
@@ -52,10 +52,15 @@ struct Cell {
     o: Obj,
 }
 
+// Field vectors of freed constructors are kept, by length, for the next ones: most objects are small and
+// short-lived, and this spares the allocator.
+const POOLED: usize = 8;
+
 pub struct Heap {
     cells: Vec<Cell>,
     free: Vec<u32>,
     todo: Vec<u64>,
+    pool: [Vec<Vec<u64>>; POOLED + 1],
 }
 
 pub const UNIT: u64 = 1; // `box(0)`: `Unit.unit`, `false`, the erased value
@@ -71,7 +76,7 @@ pub fn is_scalar(v: u64) -> bool {
 impl Heap {
     fn new() -> Heap {
         // cell 0 is never used, so that an uninitialized word is not a valid reference
-        Heap { cells: vec![Cell { rc: 0, o: Obj::Free }], free: Vec::new(), todo: Vec::new() }
+        Heap { cells: vec![Cell { rc: 0, o: Obj::Free }], free: Vec::new(), todo: Vec::new(), pool: Default::default() }
     }
 
     pub fn alloc(&mut self, o: Obj) -> u64 {
@@ -85,6 +90,17 @@ impl Heap {
                 ((self.cells.len() - 1) as u64) << 1
             }
         }
+    }
+
+    // `n` zero words for a constructor
+    pub fn words(&mut self, n: usize) -> Vec<u64> {
+        if n <= POOLED {
+            if let Some(mut w) = self.pool[n].pop() {
+                w.iter_mut().for_each(|x| *x = 0);
+                return w;
+            }
+        }
+        vec![0; n]
     }
 
     pub fn get(&self, v: u64) -> &Obj {
@@ -128,7 +144,15 @@ impl Heap {
             self.cells[i].rc = 0;
             self.free.push(i as u32);
             match &o {
-                Obj::Ctor(_, n, w) => self.release(&w[..*n as usize]),
+                Obj::Ctor(_, n, w) => {
+                    self.release(&w[..(*n as usize).min(w.len())]);
+                    if let Obj::Ctor(_, _, w) = o {
+                        if w.len() <= POOLED && self.pool[w.len()].len() < 1 << 16 {
+                            self.pool[w.len()].push(w);
+                        }
+                    }
+                    continue;
+                }
                 Obj::Closure(_, _, a) | Obj::Array(a) => self.release(a),
                 Obj::Thunk(x, f) => {
                     self.release(&[*f]);
@@ -187,6 +211,14 @@ pub struct Rt {
     pub args: Vec<String>,
     depth: u32,
     pub started: std::time::Instant,
+    pub div_cache: Option<(Rc<Vec<u64>>, u64, Nat, u64)>, // see `leanprim::small_div`
+}
+
+// How a body ends: its value, or a tail call (arguments in a buffer, or a vector past 16 of them).
+enum Next {
+    Ret(u64),
+    Tail(u32, [u64; 16], usize),
+    BigTail(u32, Vec<u64>),
 }
 
 // Past this many nested calls, a program is stopped (as a stack overflow stops Lean's).
@@ -246,6 +278,7 @@ impl Rt {
             args,
             depth: 0,
             started: std::time::Instant::now(),
+            div_cache: None,
         }
     }
 
@@ -295,10 +328,42 @@ impl Rt {
                 for (p, a) in d.params.iter().zip(args) {
                     self.stack[base + p.x as usize] = *a;
                 }
-                let r = self.run(d, base);
+                let r = self.run(f, d, base);
                 self.stack.truncate(base);
-                r.map_err(|e| self.trace(e, f))
+                r
             }
+        }
+    }
+
+    // Calls `f` with the arguments `ys` of the frame at `base`, written straight into the callee's frame.
+    fn call_args(&mut self, f: u32, ys: &[Arg], base: usize) -> R<u64> {
+        let d = self.decl(f)?;
+        match &d.kind {
+            Kind::Fun(_, _, n) if !ys.is_empty() && ys.len() == d.params.len() => {
+                let nb = self.stack.len();
+                self.stack.resize(nb + *n as usize, 0);
+                for (p, y) in d.params.iter().zip(ys) {
+                    self.stack[nb + p.x as usize] = self.arg(y, base);
+                }
+                let r = self.run(f, d, nb);
+                self.stack.truncate(nb);
+                r
+            }
+            _ => self.with_args(ys, base, |rt, a| rt.call(f, a)),
+        }
+    }
+
+    // `k` with the values of `ys`, without allocating for a few.
+    fn with_args<T>(&mut self, ys: &[Arg], base: usize, k: impl FnOnce(&mut Rt, &[u64]) -> T) -> T {
+        if ys.len() <= 16 {
+            let mut buf = [0u64; 16];
+            for (b, y) in buf.iter_mut().zip(ys) {
+                *b = self.arg(y, base);
+            }
+            k(self, &buf[..ys.len()])
+        } else {
+            let a = self.args(ys, base);
+            k(self, &a)
         }
     }
 
@@ -340,7 +405,7 @@ impl Rt {
                 Kind::Fun(_, _, n) => {
                     let base = self.stack.len();
                     self.stack.resize(base + *n as usize, 0);
-                    let r = self.run(d.clone(), base);
+                    let r = self.run(f, d.clone(), base);
                     self.stack.truncate(base);
                     r?
                 }
@@ -466,13 +531,15 @@ impl Rt {
         }
     }
 
-    fn ctor(&mut self, cidx: u32, size: u32, usize: u32, ssize: u32, fields: Vec<u64>) -> u64 {
-        if size == 0 && usize == 0 && ssize == 0 {
-            return boxed(cidx as u64);
+    fn ctor(&mut self, i: &CtorInfo, ys: &[Arg], base: usize) -> u64 {
+        if i.size == 0 && i.usize == 0 && i.ssize == 0 {
+            return boxed(i.cidx as u64);
         }
-        let mut w = fields;
-        w.resize((size + usize) as usize + (ssize as usize).div_ceil(8), 0);
-        self.h.alloc(Obj::Ctor(cidx as u8, size as u16, w))
+        let mut w = self.h.words((i.size + i.usize) as usize + (i.ssize as usize).div_ceil(8));
+        for (x, y) in w.iter_mut().zip(ys) {
+            *x = self.arg(y, base);
+        }
+        self.h.alloc(Obj::Ctor(i.cidx as u8, i.size as u16, w))
     }
 
     fn words(&self, v: u64) -> R<&Vec<u64>> {
@@ -491,15 +558,12 @@ impl Rt {
 
     fn expr(&mut self, e: &Expr, ty: Ty, base: usize) -> R<u64> {
         Ok(match e {
-            Expr::Ctor(i, ys) => {
-                let f = self.args(ys, base);
-                self.ctor(i.cidx, i.size, i.usize, i.ssize, f)
-            }
+            Expr::Ctor(i, ys) => self.ctor(i, ys, base),
             Expr::Reset(n, x) => {
                 let x = self.var(*x, base);
                 if self.h.exclusive(x) {
-                    let fs: Vec<u64> = self.words(x)?[..*n as usize].to_vec();
-                    for f in fs {
+                    for k in 0..*n as usize {
+                        let f = *self.words(x)?.get(k).ok_or("a field past the end of its object")?;
                         self.h.dec(f);
                     }
                     x
@@ -510,13 +574,19 @@ impl Rt {
             }
             Expr::Reuse(x, i, upd, ys) => {
                 let x = self.var(*x, base);
-                let f = self.args(ys, base);
                 if is_scalar(x) {
-                    self.ctor(i.cidx, i.size, i.usize, i.ssize, f)
+                    self.ctor(i, ys, base)
                 } else {
-                    if let Obj::Ctor(t, n, w) = self.h.get_mut(x) {
-                        w.resize((i.size + i.usize) as usize + (i.ssize as usize).div_ceil(8), 0);
-                        w[..f.len()].copy_from_slice(&f);
+                    let mut w = match self.h.get_mut(x) {
+                        Obj::Ctor(_, _, w) => std::mem::take(w),
+                        _ => return Err("reuse of a value that is not a constructor".to_string()),
+                    };
+                    w.resize((i.size + i.usize) as usize + (i.ssize as usize).div_ceil(8), 0);
+                    for (k, y) in w.iter_mut().zip(ys) {
+                        *k = self.arg(y, base);
+                    }
+                    if let Obj::Ctor(t, n, v) = self.h.get_mut(x) {
+                        *v = w;
                         *n = i.size as u16;
                         if *upd {
                             *t = i.cidx as u8;
@@ -533,24 +603,25 @@ impl Rt {
                 let x = self.var(*x, base);
                 bit(self.words(x)?, (*n * 8 + *off) as usize, width(ty))?
             }
-            Expr::Fap(f, ys) => {
-                let a = self.args(ys, base);
-                self.call(*f, &a)?
-            }
+            Expr::Fap(f, ys) => self.call_args(*f, ys, base)?,
             Expr::Pap(f, ys) => {
                 let a = self.args(ys, base);
                 let n = self.arity(*f)?;
                 self.h.alloc(Obj::Closure(*f, n, a))
             }
             Expr::Ap(x, ys) => {
-                let a = self.args(ys, base);
-                self.apply(self.var(*x, base), &a)?
+                let f = self.var(*x, base);
+                self.with_args(ys, base, |rt, a| rt.apply(f, a))?
             }
             Expr::Box(t, x) => {
                 let v = self.var(*x, base);
                 match t {
                     Ty::U8 | Ty::U16 | Ty::U32 => boxed(v),
-                    Ty::U64 | Ty::USize | Ty::Float | Ty::Float32 => self.h.alloc(Obj::Ctor(0, 0, vec![v])),
+                    Ty::U64 | Ty::USize | Ty::Float | Ty::Float32 => {
+                        let mut w = self.h.words(1);
+                        w[0] = v;
+                        self.h.alloc(Obj::Ctor(0, 0, w))
+                    }
                     _ => v,
                 }
             }
@@ -614,67 +685,92 @@ impl Rt {
         Ok(())
     }
 
-    // Runs the body of `d` in the frame at `base`; a tail call to a function of the program replaces the frame.
-    fn run(&mut self, mut d: Rc<Decl>, base: usize) -> R<u64> {
+    // Runs the body of `d` (the function `f`) in the frame at `base`; a tail call to a function of the program
+    // replaces the frame.
+    fn run(&mut self, mut f: u32, mut d: Rc<Decl>, base: usize) -> R<u64> {
         self.depth += 1;
         if self.depth > MAX_DEPTH {
             return Err("stack overflow".to_string());
         }
         let r = loop {
-            let (g, a) = {
-                let (body, jps) = match &d.kind {
-                    Kind::Fun(b, j, _) => (b, j),
-                    Kind::Extern => break Err("no body".to_string()),
-                };
-                let mut b: &Body = body;
-                loop {
-                    for s in &b.stmts {
-                        self.stmt(s, base)?;
-                    }
-                    match &b.end {
-                        End::Ret(a) => break (u32::MAX, vec![self.arg(a, base)]),
-                        End::Case(x, ty, alts) => {
-                            let t = self.tag(self.var(*x, base), *ty);
-                            let mut pick = None;
-                            for (c, alt) in alts {
-                                if c.is_none_or(|c| c as u64 == t) {
-                                    pick = Some(alt);
-                                    break;
-                                }
+            match self.body(&d, base) {
+                Ok(Next::Ret(v)) => break Ok(v),
+                Ok(Next::Tail(g, buf, n)) => {
+                    let gd = self.decl(g)?;
+                    match &gd.kind {
+                        Kind::Fun(_, _, k) if n > 0 && n == gd.params.len() && n <= 16 => {
+                            self.stack.truncate(base);
+                            self.stack.resize(base + *k as usize, 0);
+                            for (p, v) in gd.params.iter().zip(&buf[..n]) {
+                                self.stack[base + p.x as usize] = *v;
                             }
-                            b = pick.ok_or("no alternative of a `case` matches")?;
+                            (f, d) = (g, gd);
                         }
-                        End::Jmp(j, ys) => {
-                            let (ps, jb) = jps[*j as usize].as_ref().ok_or("no join point")?;
-                            let a = self.args(ys, base);
-                            for (p, v) in ps.iter().zip(a) {
-                                self.stack[base + p.x as usize] = v;
-                            }
-                            b = jb;
-                        }
-                        End::Tail(g, ys) => break (*g, self.args(ys, base)),
-                        End::Unreachable => return Err("unreachable code reached".to_string()),
+                        _ => break self.call(g, &buf[..n]),
                     }
                 }
-            };
-            if g == u32::MAX {
-                break Ok(a[0]);
-            }
-            let gd = self.decl(g)?;
-            match &gd.kind {
-                Kind::Fun(_, _, n) if !a.is_empty() => {
-                    self.stack.truncate(base);
-                    self.stack.resize(base + *n as usize, 0);
-                    for (p, v) in gd.params.iter().zip(&a) {
-                        self.stack[base + p.x as usize] = *v;
-                    }
-                    d = gd;
-                }
-                _ => break self.call(g, &a),
+                Ok(Next::BigTail(g, a)) => break self.call(g, &a),
+                Err(e) => break Err(self.trace(e, f)),
             }
         };
         self.depth -= 1;
         r
+    }
+
+    fn body(&mut self, d: &Decl, base: usize) -> R<Next> {
+        let (body, jps) = match &d.kind {
+            Kind::Fun(b, j, _) => (b, j),
+            Kind::Extern => return Err("no body".to_string()),
+        };
+        let mut b: &Body = body;
+        loop {
+            for s in &b.stmts {
+                self.stmt(s, base)?;
+            }
+            match &b.end {
+                End::Ret(a) => return Ok(Next::Ret(self.arg(a, base))),
+                End::Case(x, ty, alts) => {
+                    let t = self.tag(self.var(*x, base), *ty);
+                    let mut pick = None;
+                    for (c, alt) in alts {
+                        if c.is_none_or(|c| c as u64 == t) {
+                            pick = Some(alt);
+                            break;
+                        }
+                    }
+                    b = pick.ok_or("no alternative of a `case` matches")?;
+                }
+                End::Jmp(j, ys) => {
+                    let (ps, jb) = jps[*j as usize].as_ref().ok_or("no join point")?;
+                    if ys.len() <= 16 {
+                        let mut buf = [0u64; 16];
+                        for (v, y) in buf.iter_mut().zip(ys) {
+                            *v = self.arg(y, base);
+                        }
+                        for (p, v) in ps.iter().zip(buf) {
+                            self.stack[base + p.x as usize] = v;
+                        }
+                    } else {
+                        let a = self.args(ys, base);
+                        for (p, v) in ps.iter().zip(a) {
+                            self.stack[base + p.x as usize] = v;
+                        }
+                    }
+                    b = jb;
+                }
+                End::Tail(g, ys) => {
+                    if ys.len() > 16 {
+                        return Ok(Next::BigTail(*g, self.args(ys, base)));
+                    }
+                    let mut buf = [0u64; 16];
+                    for (v, y) in buf.iter_mut().zip(ys) {
+                        *v = self.arg(y, base);
+                    }
+                    return Ok(Next::Tail(*g, buf, ys.len()));
+                }
+                End::Unreachable => return Err("unreachable code reached".to_string()),
+            }
+        }
     }
 
     pub fn nat(&self, v: u64) -> Nat {

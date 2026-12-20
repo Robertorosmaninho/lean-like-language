@@ -45,8 +45,14 @@ pub fn lookup(name: &str) -> Option<Prim> {
         "Nat.add" => p(|rt, a, _| nat2(rt, a, |x, y| x.checked_add(y), |x, y| x.add(y))),
         "Nat.sub" => p(|rt, a, _| nat2(rt, a, |x, y| Some(x.saturating_sub(y)), |x, y| x.sub(y))),
         "Nat.mul" => p(|rt, a, _| nat2(rt, a, |x, y| x.checked_mul(y), |x, y| x.mul(y))),
-        "Nat.div" => p(|rt, a, _| nat2(rt, a, |x, y| Some(x.checked_div(y).unwrap_or(0)), |x, y| x.div(y))),
-        "Nat.mod" => p(|rt, a, _| nat2(rt, a, |x, y| Some(if y == 0 { x } else { x % y }), |x, y| x.rem(y))),
+        "Nat.div" => p(|rt, a, _| match small_div(rt, a) {
+            Some((q, _)) => Ok(rt.mk_nat(q)),
+            None => nat2(rt, a, |x, y| Some(x.checked_div(y).unwrap_or(0)), |x, y| x.div(y)),
+        }),
+        "Nat.mod" => p(|rt, a, _| match small_div(rt, a) {
+            Some((_, r)) => Ok(rt.mk_nat(Nat::Small(r))),
+            None => nat2(rt, a, |x, y| Some(if y == 0 { x } else { x % y }), |x, y| x.rem(y)),
+        }),
         "Nat.gcd" => p(|rt, a, _| nat2(rt, a, |x, y| Some(gcd(x, y)), |x, y| x.gcd(y))),
         "Nat.land" => p(|rt, a, _| nat2(rt, a, |x, y| Some(x & y), |x, y| x.land(y))),
         "Nat.lor" => p(|rt, a, _| nat2(rt, a, |x, y| Some(x | y), |x, y| x.lor(y))),
@@ -912,6 +918,58 @@ fn nat2(rt: &mut Rt, a: &[u64], small: fn(u64, u64) -> Option<u64>, big: fn(&Nat
     Ok(rt.mk_nat(r))
 }
 
+// `a[0] / a[1]` and `a[0] % a[1]` for a big number and a one-limb divisor. The last such division is kept: code that
+// takes digits (`toDigits`, `repr`) asks for the quotient and the remainder of the same numbers in turn.
+fn small_div(rt: &mut Rt, a: &[u64]) -> Option<(Nat, u64)> {
+    if is_scalar(a[0]) || !is_scalar(a[1]) {
+        return None;
+    }
+    let (x, d) = (rt.nat(a[0]), a[1] >> 1);
+    if let (Nat::Big(v), Some((w, e, q, r))) = (&x, &rt.div_cache) {
+        if *e == d && std::rc::Rc::ptr_eq(v, w) {
+            return Some((q.clone(), *r));
+        }
+    }
+    let (q, r) = by_small(&x, &Nat::Small(d))?;
+    if let Nat::Big(v) = x {
+        rt.div_cache = Some((v, d, q.clone(), r));
+    }
+    Some((q, r))
+}
+
+// A big number divided by a nonzero one-limb divisor (as `toDigits` does, digit by digit), by Möller and Granlund's
+// division with a precomputed reciprocal ("Improved division by invariant integers", 2011, algorithm 4), as GMP does:
+// a multiplication per limb instead of a division.
+fn by_small(x: &Nat, y: &Nat) -> Option<(Nat, u64)> {
+    let (v, d) = match (x, y.small()) {
+        (Nat::Big(v), Some(d)) if d != 0 => (v, d),
+        _ => return None,
+    };
+    let s = d.leading_zeros();
+    let dn = d << s;
+    let inv = (u128::MAX / dn as u128 - (1u128 << 64)) as u64;
+    let n = v.len();
+    let mut q = vec![0u64; n];
+    let mut r = if s == 0 { 0 } else { v[n - 1] >> (64 - s) };
+    for i in (0..n).rev() {
+        let u0 = if s == 0 { v[i] } else { (v[i] << s) | if i > 0 { v[i - 1] >> (64 - s) } else { 0 } };
+        let p = (inv as u128 * r as u128).wrapping_add(((r as u128) << 64) | u0 as u128);
+        let mut q1 = ((p >> 64) as u64).wrapping_add(1);
+        let mut rem = u0.wrapping_sub(q1.wrapping_mul(dn));
+        if rem > p as u64 {
+            q1 = q1.wrapping_sub(1);
+            rem = rem.wrapping_add(dn);
+        }
+        if rem >= dn {
+            q1 += 1;
+            rem -= dn;
+        }
+        q[i] = q1;
+        r = rem;
+    }
+    Some((crate::nat::from_limbs(q), r >> s))
+}
+
 fn nat_cmp(rt: &Rt, x: u64, y: u64) -> i32 {
     if is_scalar(x) && is_scalar(y) {
         return (x > y) as i32 - (x < y) as i32;
@@ -1676,4 +1734,33 @@ fn fr_exp(x: f64) -> (f64, i64) {
     }
     let m = f64::from_bits((y.to_bits() & !(0x7ffu64 << 52)) | (1022u64 << 52));
     (m, e - 1022)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn division_by_one_limb_agrees_with_nat() {
+        let mut x: u64 = 0x2545_f491_4f6c_dd1d;
+        let mut next = || {
+            x ^= x << 13;
+            x ^= x >> 7;
+            x ^= x << 17;
+            x
+        };
+        for k in 0..2000 {
+            let limbs: Vec<u64> = (0..2 + k % 9).map(|_| next()).collect();
+            let a = crate::nat::from_limbs(limbs);
+            let d = match k % 4 {
+                0 => next(),
+                1 => next() >> 40,
+                2 => 10,
+                _ => (next() >> 1) | 1 << 63,
+            }
+            .max(1);
+            let (q, r) = by_small(&a, &Nat::Small(d)).unwrap();
+            assert!(q.eq(&a.div(&Nat::Small(d))) && Nat::Small(r).eq(&a.rem(&Nat::Small(d))));
+        }
+    }
 }

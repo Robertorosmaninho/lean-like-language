@@ -211,6 +211,7 @@ impl Program {
         prog.main_module = target.to_string();
         let mut stack = vec![(top, false)];
         let mut busy = std::collections::HashSet::new();
+        let mut pending = HashMap::new(); // read, waiting for their imports
         while let Some((file, expanded)) = stack.pop() {
             let key = std::fs::canonicalize(&file)
                 .map_err(|_| format!("could not read {}", file))?
@@ -219,39 +220,34 @@ impl Program {
             if done.contains(&key) {
                 continue;
             }
-            let olean = load(std::slice::from_ref(&file))?;
             let at = |e: String| format!("{}: {}", file, e);
-            let (_, md) = olean.any_ctor(root(&olean).map_err(at)?).map_err(at)?;
+            if expanded {
+                let mem = pending.remove(&key).ok_or("module read twice")?;
+                prog.add(mem).map_err(at)?;
+                busy.remove(&key);
+                done.insert(key);
+                continue;
+            }
+            if !busy.insert(key.clone()) {
+                return Err(at("an import cycle".to_string()));
+            }
+            // a module of the module system has its IR (and a copy of its header) in `.ir`: its `.olean`
+            // files, which are much larger, are not read
+            let base = file.trim_end_matches(".olean");
+            let (ir, sig) = (format!("{}.ir", base), format!("{}.ir.sig", base));
+            let mem = if std::path::Path::new(&ir).is_file() { load(&[sig, ir])? } else { load(&[file.clone()])? };
+            let (_, md) = mem.any_ctor(root(&mem).map_err(at)?).map_err(at)?;
             if md.n < 5 {
                 return Err(at("malformed module data".to_string()));
             }
-            if !expanded {
-                if !busy.insert(key.clone()) {
-                    return Err(at("an import cycle".to_string()));
-                }
-                stack.push((file.clone(), true));
-                let imports = olean.array(md.field(0).map_err(at)?).map_err(at)?;
-                for i in imports.iter().rev() {
-                    let (_, c) = olean.ctor(*i, 1, 0).map_err(at)?;
-                    let n = name(&olean, c.field(0).map_err(at)?, &mut HashMap::new()).map_err(at)?;
-                    stack.push((find(&path, &n, "olean")?, false));
-                }
-                continue;
+            stack.push((file.clone(), true));
+            let imports = mem.array(md.field(0).map_err(at)?).map_err(at)?;
+            for i in imports.iter().rev() {
+                let (_, c) = mem.ctor(*i, 1, 0).map_err(at)?;
+                let n = name(&mem, c.field(0).map_err(at)?, &mut HashMap::new()).map_err(at)?;
+                stack.push((find(&path, &n, "olean")?, false));
             }
-            let is_module = md.flag(0).map_err(at)?;
-            let mem = if is_module {
-                let base = file.trim_end_matches(".olean");
-                let ir = format!("{}.ir", base);
-                if !std::path::Path::new(&ir).is_file() {
-                    return Err(at("no .ir file next to it (the IR of a module of the module system)".to_string()));
-                }
-                load(&[format!("{}.ir.sig", base), ir])?
-            } else {
-                olean
-            };
-            prog.add(mem).map_err(at)?;
-            busy.remove(&key);
-            done.insert(key);
+            pending.insert(key, mem);
         }
         Ok(prog)
     }

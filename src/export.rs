@@ -329,6 +329,7 @@ struct Loader {
     blocks: Vec<Block>,   // blocks of unsafe or partial definitions still being read
     part: (usize, usize), // this thread checks the proofs of theorems number `part.0` modulo `part.1` (`check_file`)
     thms: usize,          // theorems read so far
+    format_read: bool,    // the meta line, which comes first
 }
 
 // Unsafe and partial definitions come as blocks (Lean's `mutualDefnDecl`, even for one): each may refer to itself and
@@ -447,6 +448,30 @@ impl Loader {
     }
 
     fn line(&mut self, j: &Json) -> Result<(), String> {
+        // The format version decides which kernel's rules apply, so it must be stated first, and be one lll knows:
+        // never guessed (an export claiming an older format is checked with all of that older kernel's rules)
+        if let Some(m) = j.get("meta") {
+            if self.format_read {
+                return Err("a second meta line".to_string());
+            }
+            self.format_read = true;
+            let v = match m.get("format").and_then(|f| f.get("version")) {
+                Some(Json::Str(v)) => v.as_str(),
+                _ => return Err("the meta line has no format version".to_string()),
+            };
+            let parts: Vec<Option<u64>> = v.split('.').map(|x| x.parse::<u64>().ok()).collect();
+            return match parts.as_slice() {
+                [Some(3), Some(minor), Some(_)] if *minor <= 2 => {
+                    // format 3.2.0 is Lean 4.38's kernel: inductive flags and the other changes (`Env::renovated`)
+                    self.env.renovated = *minor >= 2;
+                    Ok(())
+                }
+                _ => Err(format!("export format {} is not supported (lll reads formats 3.0 to 3.2)", v)),
+            };
+        }
+        if !self.format_read {
+            return Err("the export does not start with its meta line (the format version)".to_string());
+        }
         if let Some(Json::Num(i)) = j.get("in") {
             if *i as usize != self.names.len() {
                 return Err(format!("name #{} out of order", i));
@@ -620,17 +645,6 @@ impl Loader {
         }
         if let Some(x) = j.get("inductive") {
             return self.inductive(x);
-        }
-        if let Some(m) = j.get("meta") {
-            // Format 3.2.0 is Lean 4.38's kernel: inductive flags and the other changes (`Env::renovated`)
-            if let Some(Json::Str(v)) = m.get("format").and_then(|f| f.get("version")) {
-                let mut it = v.split('.').map(|x| x.parse::<u64>().unwrap_or(0));
-                let (a, b) = (it.next().unwrap_or(0), it.next().unwrap_or(0));
-                if self.env.consts.is_empty() {
-                    self.env.renovated = (a, b) >= (3, 2);
-                }
-            }
-            return Ok(());
         }
         Err("unknown line".to_string())
     }
@@ -1208,6 +1222,7 @@ fn check_part(
         blocks: Vec::new(),
         part,
         thms: 0,
+        format_read: false,
     };
     ld.env.quiet = part.0 != 0;
     let mut lineno = 0;

@@ -59,6 +59,9 @@ tamper() { # sed-expression description
   same "export/feat ($2)" "$tmp/bad.ndjson"
 }
 tamper 's/"natVal":"55"/"natVal":"56"/' "fib 10 = 56"
+tamper '1s/"format":{"version":"[^"]*"}/"format":{"version":"9.9.9"}/' "unknown export format"
+tamper '1d' "no meta line"
+tamper '1h;3G' "second meta line"
 tamper 's/"natVal":"125"/"natVal":"126"/' "1000 >>> 3 = 126"
 tamper 's/"strVal":"hi"/"strVal":"ho"/' "string literal"
 tamper 's/"k":true/"k":false/' "recursor without K"

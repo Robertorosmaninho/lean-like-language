@@ -34,7 +34,7 @@ enum C {
     Shared(Th),
     Lam(Rc<C>),
     Let(Rc<C>, Rc<C>),
-    App(Rc<C>, Vec<Rc<C>>),
+    App(Rc<C>, Vec<Rc<C>>, bool), // head, arguments, whether to memoize (the head is a definition)
     Proj(u32, u32, Rc<C>), // structure, field, value
     Stuck, // Sort, Pi, FVar: not data
 }
@@ -45,6 +45,7 @@ enum Val {
     Ctor(u32, Rc<Vec<Level>>, Rc<Vec<Th>>), // constructor, its universes, all its arguments (parameters and fields)
     Clo(Rc<C>, Env),                       // body of a λ and its environment
     Pap(u32, Rc<Vec<Level>>, Rc<Vec<Th>>), // constructor, recursor or Nat operation awaiting arguments
+    Data(E),                               // string or byte array literal (Lean 4.38): taken apart only on demand
 }
 
 enum Ts {
@@ -88,6 +89,55 @@ fn lookup(env: &Env, i: u32) -> R<Th> {
     }
 }
 
+// A function and an argument of a memoized application (`Machine::memo`). Terms are closed and evaluation is pure, so
+// an application of the same function to the same values has the same value: the kernel gets this sharing from its
+// whnf cache, which finds `List.getD l 5 0` by structure after each substitution builds it anew. Here an argument
+// counts when it is a shared closed term (the same thunk) or an already computed value: a literal compares by value,
+// anything else by identity (the same constructor and the same field thunks, the same closure). An argument not yet
+// evaluated is not compared, and the application is not memoized. The parts keep what they point to alive.
+enum Part {
+    Th(Th),
+    Val(Val),
+}
+
+impl Part {
+    fn hash(&self) -> u64 {
+        match self {
+            Part::Th(t) => Rc::as_ptr(t) as usize as u64,
+            Part::Val(Val::Lit(n)) => n.hash64(),
+            Part::Val(Val::Data(e)) => Rc::as_ptr(e) as usize as u64,
+            Part::Val(Val::Ctor(c, _, xs)) | Part::Val(Val::Pap(c, _, xs)) => (*c as u64) ^ (Rc::as_ptr(xs) as usize as u64),
+            Part::Val(Val::Clo(b, _)) => Rc::as_ptr(b) as usize as u64,
+        }
+    }
+
+    fn same(&self, o: &Part) -> bool {
+        let levels = |a: &Rc<Vec<Level>>, b: &Rc<Vec<Level>>| Rc::ptr_eq(a, b) || **a == **b;
+        let env = |a: &Env, b: &Env| match (a, b) {
+            (None, None) => true,
+            (Some(x), Some(y)) => Rc::ptr_eq(x, y),
+            _ => false,
+        };
+        match (self, o) {
+            (Part::Th(a), Part::Th(b)) => Rc::ptr_eq(a, b),
+            (Part::Val(a), Part::Val(b)) => match (a, b) {
+                (Val::Lit(x), Val::Lit(y)) => x.eq(y),
+                (Val::Data(x), Val::Data(y)) => Rc::ptr_eq(x, y),
+                (Val::Ctor(c, l, xs), Val::Ctor(d, m, ys)) | (Val::Pap(c, l, xs), Val::Pap(d, m, ys)) => {
+                    c == d && Rc::ptr_eq(xs, ys) && levels(l, m)
+                }
+                (Val::Clo(b, e), Val::Clo(c, f)) => Rc::ptr_eq(b, c) && env(e, f),
+                _ => false,
+            },
+            _ => false,
+        }
+    }
+}
+
+fn memo_hash(key: &[Part]) -> u64 {
+    key.iter().fold(0u64, |h, p| (h.rotate_left(26) ^ p.hash()).wrapping_mul(0x9E37_79B9_7F4A_7C15))
+}
+
 fn thunk(t: Ts) -> Th {
     Rc::new(Cell::new(t))
 }
@@ -125,6 +175,8 @@ pub struct Machine<'a> {
     consts: IntMap<u32, Vec<(Rc<Vec<Level>>, Th)>>, // per constant and universes: the thunk of the value
     closed: IntMap<usize, (E, Rc<C>)>, // per closed subterm (by address; the term is kept alive): its shared thunk
     rules: IntMap<u32, Vec<(u32, Rc<Vec<Level>>, Rc<C>)>>, // per recursor: (constructor, universes, compiled rule)
+    fields: IntMap<usize, (E, Th)>, // per string or byte array literal (by address; kept alive): its first field
+    memo: IntMap<u64, Vec<(Vec<Part>, Th)>>, // applications of definitions to known values (by hash): their thunk
     no_levels: Rc<Vec<Level>>, // shared empty lists: `Bool.true` and partial applications are built very often
     no_args: Rc<Vec<Th>>,
     stack: Vec<Frame>,
@@ -139,6 +191,8 @@ enum Frame {
     Rec(u32, Rc<Vec<Level>>, Vec<Th>),   // ι of the recursor, with this value as major premise
     NatX(u32, Th),                       // first operand of a Nat operation; the second comes next
     NatY(u32, Nat),                      // second operand
+    Bytes(u32, Rc<Vec<Level>>, Vec<Th>), // a byte array operation, with its byte array evaluated to this value
+    ByteAt(Rc<Vec<u8>>),                 // `ByteArray.getAsNat!` of these bytes, at the index evaluated to this value
 }
 
 enum St {
@@ -164,10 +218,19 @@ impl<'a> Machine<'a> {
                     h = f;
                 }
                 args.reverse();
-                C::App(self.compile_arg(h), args)
+                let memo = match &h.k {
+                    K::Const(c, _) => matches!(self.env.consts[*c as usize].kind, Kind::Defn(_, _)) && self.nat_op(*c).is_none(),
+                    _ => false,
+                };
+                C::App(self.compile_arg(h), args, memo)
             }
             K::Proj(st, i, x) => C::Proj(*st, *i, self.compile(x)),
             K::Lit(n) => C::Shared(thunk(Ts::Done(Val::Lit(n.clone())))),
+            K::Str(s) if !self.env.renovated => match self.env.str_lit_to_ctor(s.as_str()) {
+                Some(x) => return self.compile(&x), // Lean 4.37: `String.mk [Char.ofNat c, ...]`
+                None => C::Stuck,
+            },
+            K::Str(_) | K::Bytes(_) => C::Shared(thunk(Ts::Done(Val::Data(e.clone())))),
             K::Const(c, ls) => C::Shared(self.const_thunk(*c, ls)),
             _ => C::Stuck,
         })
@@ -275,6 +338,17 @@ impl<'a> Machine<'a> {
                             Val::Lit(y) => St::Ret(self.nat(op, &x, &y)?),
                             _ => return Err(()),
                         },
+                        Frame::Bytes(c, ls, args) => self.bytes_op(c, &ls, args, v)?,
+                        Frame::ByteAt(b) => match v {
+                            Val::Lit(i) => {
+                                let x = match i.small() {
+                                    Some(k) if (k as usize as u64) == k && (k as usize) < b.len() => b[k as usize] as u64,
+                                    _ => 0,
+                                };
+                                St::Ret(Val::Lit(Nat::Small(x)))
+                            }
+                            _ => return Err(()),
+                        },
                     }
                 }
             };
@@ -290,10 +364,24 @@ impl<'a> Machine<'a> {
                 let th = self.delay(v, env)?;
                 St::Eval(b.clone(), push(env, vec![th]))
             }
-            C::App(h, args) => {
+            C::App(h, args, memo) => {
                 let mut ths: Vec<Th> = Vec::with_capacity(args.len());
                 for a in args.iter() {
                     ths.push(self.delay(a, env)?);
+                }
+                if *memo {
+                    if let C::Shared(f) = &**h {
+                        if let Some(key) = self.memo_key(f, args, &ths) {
+                            let hash = memo_hash(&key);
+                            if let Some(th) = self.memo_find(hash, &key) {
+                                return Ok(St::Force(th));
+                            }
+                            // evaluated below, as a thunk would be: a cycle finds it `Busy`
+                            let th = thunk(Ts::Busy);
+                            self.memo.entry(hash).or_default().push((key, th.clone()));
+                            self.stack.push(Frame::Update(th));
+                        }
+                    }
                 }
                 self.stack.push(Frame::Args(ths));
                 St::Eval(h.clone(), env.clone())
@@ -308,6 +396,18 @@ impl<'a> Machine<'a> {
 
     fn proj(&mut self, sid: u32, i: u32, v: Val) -> R<St> {
         match v {
+            Val::Data(e) => {
+                // as the kernel: only the first field of a literal of that very type (a string's second, a proof, does
+                // not reduce)
+                let ok = match &e.k {
+                    K::Str(_) => sid == self.env.string,
+                    _ => sid == self.env.byte_array,
+                };
+                if !ok || i != 0 {
+                    return Err(());
+                }
+                Ok(St::Force(self.first_field(&e)?))
+            }
             Val::Ctor(c, _, args) => {
                 let np = match &self.env.consts[c as usize].kind {
                     Kind::Ctor(ind, _, np, _) => {
@@ -373,6 +473,77 @@ impl<'a> Machine<'a> {
         }
     }
 
+    // The key of the application of `f` to `args` (the code, and the thunks it delayed), or None if an argument is not
+    // known yet.
+    fn memo_key(&self, f: &Th, args: &[Rc<C>], ths: &[Th]) -> Option<Vec<Part>> {
+        let mut key = Vec::with_capacity(args.len() + 1);
+        key.push(Part::Th(f.clone()));
+        for (a, th) in args.iter().zip(ths.iter()) {
+            key.push(match &**a {
+                C::Shared(_) => Part::Th(th.clone()),
+                C::Var(_) => {
+                    let t = th.replace(Ts::Busy);
+                    let p = match &t {
+                        Ts::Done(v) => Some(Part::Val(v.clone())),
+                        _ => None,
+                    };
+                    th.set(t);
+                    p?
+                }
+                _ => return None,
+            });
+        }
+        Some(key)
+    }
+
+    fn memo_find(&self, hash: u64, key: &[Part]) -> Option<Th> {
+        for (k, th) in self.memo.get(&hash)?.iter() {
+            if k.len() == key.len() && k.iter().zip(key.iter()).all(|(x, y)| x.same(y)) {
+                return Some(th.clone());
+            }
+        }
+        None
+    }
+
+    // The first field of a string or byte array literal: its bytes, or its data (`Array.mk UInt8 [UInt8.ofNat b, ...]`).
+    fn first_field(&mut self, e: &E) -> R<Th> {
+        let key = Rc::as_ptr(e) as usize;
+        if let Some((_, th)) = self.fields.get(&key) {
+            return Ok(th.clone());
+        }
+        let th = match &e.k {
+            K::Str(s) => thunk(Ts::Done(Val::Data(mk_bytes(Rc::new(s.as_bytes().to_vec()))))),
+            K::Bytes(b) => match self.env.bytes_data(b) {
+                Some(x) => thunk(Ts::Todo(self.compile(&x), None)),
+                None => return Err(()),
+            },
+            _ => return Err(()),
+        };
+        self.fields.insert(key, (e.clone(), th.clone()));
+        Ok(th)
+    }
+
+    // `ByteArray.size b` or `ByteArray.getAsNat! b i` with `b` evaluated to `v`: computed on a literal, as the kernel
+    // does, and otherwise by the definition.
+    fn bytes_op(&mut self, c: u32, ls: &Rc<Vec<Level>>, args: Vec<Th>, v: Val) -> R<St> {
+        if let Val::Data(e) = &v {
+            if let K::Bytes(b) = &e.k {
+                if self.nat_op(c) == Some(OP_BYTES_SIZE) {
+                    return Ok(St::Ret(Val::Lit(Nat::Small(b.len() as u64))));
+                }
+                self.stack.push(Frame::ByteAt(b.clone()));
+                return Ok(St::Force(args[1].clone()));
+            }
+        }
+        let body = match &self.env.consts[c as usize].kind {
+            Kind::Defn(v, _) => if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, ls) },
+            _ => return Err(()),
+        };
+        let code = self.compile(&body);
+        self.stack.push(Frame::Args(args));
+        Ok(St::Eval(code, None))
+    }
+
     fn nat_op(&self, c: u32) -> Option<u32> {
         for (cc, o) in self.env.nat_ops.iter() {
             if *cc == c {
@@ -410,7 +581,10 @@ impl<'a> Machine<'a> {
         match &self.env.consts[c as usize].kind {
             Kind::Ctor(_, _, np, nf) => np + nf,
             Kind::Rec(rv) => rv.major_idx() + 1,
-            _ => 2, // binary Nat operations
+            _ => match self.nat_op(c) {
+                Some(OP_BYTES_SIZE) => 1,
+                _ => 2, // binary Nat operations and `ByteArray.getAsNat!`
+            },
         }
     }
 
@@ -430,6 +604,11 @@ impl<'a> Machine<'a> {
                 Ok(St::Force(major))
             }
             _ => match self.nat_op(c) {
+                Some(op) if op >= OP_BYTES_SIZE => {
+                    let b = args[0].clone();
+                    self.stack.push(Frame::Bytes(c, ls.clone(), args));
+                    Ok(St::Force(b))
+                }
                 Some(op) => {
                     self.stack.push(Frame::NatX(op, args[1].clone()));
                     Ok(St::Force(args[0].clone()))
@@ -510,6 +689,27 @@ impl<'a> Machine<'a> {
                     (env.nat_succ, 1)
                 }
             }
+            Val::Data(e) => {
+                // `String` and `ByteArray` have eta: the recursor sees `mk (proj 0 lit) ...`, as in the kernel
+                let ok = match &e.k {
+                    K::Str(_) => ind == env.string,
+                    _ => ind == env.byte_array,
+                };
+                let iv = match &env.consts[ind as usize].kind {
+                    Kind::Ind(iv) if ok && iv.flags.eta && iv.flags.large_elim => iv,
+                    _ => return Err(()),
+                };
+                let ctor = iv.ctors[0];
+                let nf = match &env.consts[ctor as usize].kind {
+                    Kind::Ctor(_, _, _, nf) => *nf,
+                    _ => return Err(()),
+                };
+                all.push(self.first_field(&e)?);
+                while all.len() < npre + nf {
+                    all.push(thunk(Ts::Todo(Rc::new(C::Stuck), None))); // a string's proof: never reduces
+                }
+                (ctor, 0)
+            }
             Val::Ctor(cc, _, cargs) => match &env.consts[cc as usize].kind {
                 Kind::Ctor(ci, idx, cnp, _) => {
                     if *ci != ind || cargs.len() < *cnp {
@@ -561,6 +761,15 @@ impl<'a> Machine<'a> {
                 (Val::Lit(p), Val::Lit(q)) => {
                     if !p.eq(&q) {
                         return Ok(false);
+                    }
+                }
+                (Val::Data(p), Val::Data(q)) => {
+                    // the kernel compares literals of one kind by value; mixed ones, it unfolds
+                    match (&p.k, &q.k) {
+                        (K::Str(x), K::Str(y)) if x != y => return Ok(false),
+                        (K::Bytes(x), K::Bytes(y)) if x != y => return Ok(false),
+                        (K::Str(_), K::Str(_)) | (K::Bytes(_), K::Bytes(_)) => {}
+                        _ => return Err(()),
                     }
                 }
                 (Val::Ctor(c, lx, xs), Val::Ctor(d, ly, ys)) => {
@@ -639,6 +848,8 @@ impl<'a> Machine<'a> {
             consts: IntMap::default(),
             closed: IntMap::default(),
             rules: IntMap::default(),
+            fields: IntMap::default(),
+            memo: IntMap::default(),
             no_levels: Rc::new(Vec::new()),
             no_args: Rc::new(Vec::new()),
             stack: Vec::new(),

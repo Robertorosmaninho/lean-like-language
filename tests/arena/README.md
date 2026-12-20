@@ -12,4 +12,6 @@ before passing the whole arena:
 - `names-same-spelling`: `«a.b»` and `a.b` are different names.
 - `proj-app-lazy-delta`: took minutes while structural hashes of long chains collided.
 
+And `152`/`155`, `ByteArray.getAsNat!` past the end (0), which the kernel computes natively since Lean 4.38.
+
 `scripts/arena.sh` runs the whole arena.

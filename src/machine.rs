@@ -817,8 +817,13 @@ impl Machine<'_> {
                         }
                         i += 1;
                     }
+                    // A field that is the very same thunk on both sides is the same closed term: equal by
+                    // reflexivity, as the kernel finds without reducing it (which could cost far more, as normalizing
+                    // `count n` when its `add` recurses on its first argument)
                     while i < xs.len() {
-                        work.push((xs[i].clone(), ys[i].clone()));
+                        if !Rc::ptr_eq(&xs[i], &ys[i]) {
+                            work.push((xs[i].clone(), ys[i].clone()));
+                        }
                         i += 1;
                     }
                 }

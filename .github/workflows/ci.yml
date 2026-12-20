@@ -23,7 +23,7 @@ jobs:
     name: Style
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - run: rustup component add rustfmt clippy
       - name: rustfmt, clippy, no unsafe, license headers
         run: scripts/lint.sh
@@ -36,7 +36,7 @@ jobs:
         os: [ubuntu-latest, macos-latest]
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Install GMP
         run: |
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y libgmp-dev; else brew install gmp; fi
@@ -60,7 +60,7 @@ jobs:
     name: Lean Kernel Arena (all tests)
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build
         run: rustc --edition 2021 -O src/main.rs -o lll
       - name: Every good test accepted, every bad test rejected
@@ -70,7 +70,7 @@ jobs:
     name: Fuzzing, with Lean's checker as the oracle
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
       - name: Build
         run: rustc --edition 2021 -O src/main.rs -o lll
       - name: Install Lean 4.38.0-rc1 (for leanchecker)
@@ -97,7 +97,7 @@ jobs:
     if: github.event_name == 'pull_request'
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           fetch-depth: 0
       - name: Install valgrind

@@ -88,22 +88,6 @@ fn lparams_of(l: &Level, out: &mut Vec<u32>) {
     }
 }
 
-// The parameters occurring in the second argument of some `imax`.
-fn imax_params(l: &Level, out: &mut Vec<u32>) {
-    match l {
-        Level::Zero | Level::Param(_) => {}
-        Level::Succ(a) => imax_params(a, out),
-        Level::Max(a, b) => {
-            imax_params(a, out);
-            imax_params(b, out);
-        }
-        Level::IMax(a, b) => {
-            imax_params(a, out);
-            lparams_of(b, out);
-        }
-    }
-}
-
 // A universe without `imax` is the function max(c, max_p (p + k_p)). Flattens l (under k successors) into the constant c
 // and the offsets k_p; false if an `imax` does not reduce to a `max` or to zero.
 fn lflat(l: &Level, k: u64, c: &mut u64, ps: &mut Vec<(u32, u64)>) -> bool {
@@ -195,58 +179,53 @@ fn leval(l: &Level, assign: &[u64]) -> u64 {
     }
 }
 
-// Decides a == b (mode 0) or a >= b (mode 1) for all values of the parameters. Exact: without `imax` by flattening,
-// otherwise by splitting on whether the parameters under `imax` are zero, and as a last resort by enumeration.
+// Decides a == b (mode 0) or a >= b (mode 1) for all values of the parameters. Exact: without `imax` by flattening;
+// otherwise some `imax u v` depends on whether v is zero, so a parameter p that decides it is split into p = 0 and
+// p = q + 1 (q ranging over all universes, under the same name), and both cases are compared. Each split takes p out of
+// the positions that decide whether a level is zero (it is gone, or under a successor), so splitting ends, after only
+// as many splits as the comparison needs (declarations with many universes have many parameters under `imax`).
 fn lcompare(a: &Level, b: &Level, mode: u32) -> bool {
     if let Some(r) = lcompare_flat(a, b, mode) {
         return r;
     }
-    // Some `imax u v` depends on whether v is zero: split each parameter p of such a v into p = 0 and p = q + 1 (q
-    // ranging over all universes, under the same name). In every case each such v is then syntactically zero or never
-    // zero, so the comparison is exact.
-    let mut split: Vec<u32> = Vec::new();
-    imax_params(a, &mut split);
-    imax_params(b, &mut split);
-    if !split.is_empty() && split.len() <= 8 {
-        let n = {
-            let x = lnparams(a);
-            let y = lnparams(b);
-            if x > y {
-                x
+    let p = match undecided(a).or_else(|| undecided(b)) {
+        Some(p) => p,
+        None => return lcompare_enum(a, b, mode), // unreachable: `lcompare_flat` only fails on such an `imax`
+    };
+    let n = lnparams(a).max(lnparams(b));
+    let mut s: Vec<Level> = (0..n).map(Level::Param).collect();
+    s[p as usize] = Level::Zero;
+    if !lcompare(&level_inst(a, &s), &level_inst(b, &s), mode) {
+        return false;
+    }
+    s[p as usize] = lsucc(&Level::Param(p));
+    lcompare(&level_inst(a, &s), &level_inst(b, &s), mode)
+}
+
+// A parameter deciding whether the second argument of some `imax` in l is zero, if one is undecided.
+fn undecided(l: &Level) -> Option<u32> {
+    match l {
+        Level::Zero | Level::Param(_) => None,
+        Level::Succ(a) => undecided(a),
+        Level::Max(a, b) => undecided(a).or_else(|| undecided(b)),
+        Level::IMax(a, b) => {
+            if !level_is_zero(b) && !level_never_zero(b) {
+                zero_param(b)
             } else {
-                y
+                undecided(a).or_else(|| undecided(b))
             }
-        };
-        let mut mask: u32 = 0;
-        let mut exact = true;
-        while mask < (1u32 << split.len()) {
-            let mut s: Vec<Level> = Vec::new();
-            let mut i = 0;
-            while i < n {
-                s.push(Level::Param(i));
-                i += 1;
-            }
-            let mut j = 0;
-            while j < split.len() {
-                let p = split[j];
-                s[p as usize] = if mask & (1 << j) == 0 { Level::Zero } else { lsucc(&Level::Param(p)) };
-                j += 1;
-            }
-            match lcompare_flat(&level_inst(a, &s), &level_inst(b, &s), mode) {
-                Some(true) => {}
-                Some(false) => return false,
-                None => {
-                    exact = false;
-                    break;
-                }
-            }
-            mask += 1;
-        }
-        if exact {
-            return true;
         }
     }
-    lcompare_enum(a, b, mode)
+}
+
+// For l neither zero nor never zero: a parameter on which that depends (one at a position that decides it).
+fn zero_param(l: &Level) -> Option<u32> {
+    match l {
+        Level::Param(p) => Some(*p),
+        Level::Zero | Level::Succ(_) => None,
+        Level::Max(a, b) => zero_param(a).or_else(|| zero_param(b)),
+        Level::IMax(_, b) => zero_param(b),
+    }
 }
 
 // The reference procedure: every assignment of the n occurring parameters in 0..=n(K+1), where K bounds the
@@ -3148,6 +3127,20 @@ impl<'a> Tc<'a> {
 
 #[cfg(test)]
 mod level_tests {
+    // `imax u0 (imax u1 (… u15))`, as the types of Mathlib's category theory have: comparing it took a split per
+    // assignment of 16 parameters, or worse an enumeration, before parameters were split only as needed.
+    #[test]
+    fn level_compare_many_params() {
+        let mut a = Level::Param(15);
+        for i in (0..15).rev() {
+            a = Level::IMax(Rc::new(Level::Param(i)), Rc::new(a));
+        }
+        let b = Level::Max(Rc::new(a.clone()), Rc::new(Level::Param(15)));
+        assert!(level_eq(&a, &b));
+        assert!(level_geq(&a, &Level::Param(0)) == false);
+        assert!(level_geq(&lsucc(&a), &a));
+    }
+
     // Two copies of `x64` where `x(k+1) = x(k) x(k)`: 2^64 nodes as trees, 64 as graphs (Mathlib's
     // `colimitLimitToLimitColimit_surjective` made lll compare such copies, at different addresses, for hours).
     #[test]

@@ -142,6 +142,13 @@ damage "no library" poke 29316 '\000'
 damage "library name past the end" poke 29328 '\005'
 damage "a byte after the trailer" eval 'printf x >>"$tmp/bad.olean"'
 for n in 29300 29310 29330; do damage "cut at $n bytes" cut_at $n; done
+# The same constant in two modules (tests/olean/Dup): accepted where Lean accepts it, whichever comes first.
+mkdir "$tmp/dup" "$tmp/dup/bad" "$tmp/dup/bad/Dup"
+tar -xzf olean/Dup.tar.gz -C "$tmp/dup"
+check ok "olean/Dup.C, Dup.D" env LEAN_PATH="$tmp/dup" "$lll" olean Dup.C Dup.D
+for m in Base A C; do cp "$tmp/dup/Dup/$m.olean" "$tmp/dup/bad/Dup/"; done
+cp "$tmp/dup/Dup/BadB.olean" "$tmp/dup/bad/Dup/B.olean"
+check error "olean/Dup.C (two theorems \`same\` of different types)" env LEAN_PATH="$tmp/dup/bad" "$lll" olean Dup.C
 # The .olean files of a Lean toolchain, when there is one: Init.Prelude, a module of the module system (three parts).
 if lib=$(lean --print-libdir 2>/dev/null) && [ -f "$lib/Init/Prelude.olean" ]; then
   check ok "olean: Init.Prelude ($lib)" env LEAN_PATH="$lib" "$lll" olean Init.Prelude

@@ -17,7 +17,7 @@
 // loop. A file that breaks any of this is an error.
 
 use crate::export::{in_parts, name_component, Json, Loader, Raw};
-use crate::kernel::{expr_eq, limax, lmax, lsucc, Kind, Level};
+use crate::kernel::{expr_eq, limax, lmax, lsucc, Kind, Level, E, K};
 use crate::nat::{from_limbs, Nat};
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
@@ -946,7 +946,7 @@ impl<'a> Conv<'a> {
                         "opaque"
                     }
                 };
-                if kind == 2 && self.duplicate(name, &lps, ty, &all)? {
+                if (kind == 0 || kind == 2) && self.duplicate(kind, name, &lps, ty, &all)? {
                     return Ok(());
                 }
                 if kind == 2 {
@@ -1057,21 +1057,56 @@ impl<'a> Conv<'a> {
     // Is the theorem one an earlier module has added? As Lean's import, two modules may have the same theorem: the
     // same statement, universe parameters and `all` (and possibly other proofs; the first one is checked). Any
     // other constant already added is an error.
-    fn duplicate(&mut self, name: u32, lps: &[u32], ty: u32, all: &[u32]) -> Result<bool, String> {
+    // A theorem or an axiom already declared by an earlier module: as Lean's import (`subsumesInfo`), with the same
+    // name, type and universe parameters, a theorem stands for a theorem of the same block, or for an axiom of its own
+    // name (and an axiom for such a theorem); an axiom for an axiom whose type is plainly a proposition. The first
+    // stays: a theorem that Lean would put in place of an axiom is not checked, and the axiom is still counted.
+    // Anything else is an error. True if the constant is to be left out.
+    fn duplicate(&mut self, kind: u8, name: u32, lps: &[u32], ty: u32, all: &[u32]) -> Result<bool, String> {
         let id = match self.ld.env.find(&self.ld.names[name as usize]) {
             Some(id) => id,
             None => return Ok(false),
         };
         let c = &self.ld.env.consts[id as usize];
-        let same = matches!(c.kind, Kind::Thm(_))
-            && c.lparams.len() == lps.len()
+        let ty = self.ld.built[ty as usize].as_ref();
+        let sig = c.lparams.len() == lps.len()
             && c.lparams.iter().zip(lps).all(|(a, b)| *a == self.ld.names[*b as usize])
-            && self.ld.built[ty as usize].as_ref().is_some_and(|t| expr_eq(&c.ty, t))
-            && self.thm_all.get(&name).is_some_and(|a| a == all);
-        if !same {
+            && ty.is_some_and(|t| expr_eq(&c.ty, t));
+        let ok = sig
+            && match (&c.kind, kind) {
+                (Kind::Thm(_), 2) => self.thm_all.get(&name).is_some_and(|a| a == all),
+                (Kind::Axiom, 2) => all == [name],
+                (Kind::Thm(_), _) => self.thm_all.get(&name).is_some_and(|a| a == &[name]),
+                (Kind::Axiom, _) => ty.is_some_and(|t| self.prop_cheap(t)),
+                _ => false,
+            };
+        if !ok {
             return Err(format!("`{}` is already declared, by an earlier module", self.ld.names[name as usize]));
         }
         Ok(true)
+    }
+
+    // Lean's `isPropCheap`: the type is `∀ ..., p xs...` where the type of `p` is `∀ args..., Prop`, as many `args`
+    // as `xs`.
+    fn prop_cheap(&self, ty: &E) -> bool {
+        let mut t = ty;
+        while let K::Pi(_, b) = &t.k {
+            t = b;
+        }
+        let mut n = 0;
+        while let K::App(f, _) = &t.k {
+            t = f;
+            n += 1;
+        }
+        let K::Const(p, _) = &t.k else { return false };
+        let mut p = &self.ld.env.consts[*p as usize].ty;
+        for _ in 0..n {
+            match &p.k {
+                K::Pi(_, b) => p = b,
+                _ => return false,
+            }
+        }
+        matches!(&p.k, K::Sort(l) if **l == Level::Zero)
     }
 
     // All of the module's safe constants, each after what it uses.

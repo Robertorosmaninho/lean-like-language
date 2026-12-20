@@ -93,7 +93,22 @@ fn fail(e: String) -> ! {
     std::process::exit(1);
 }
 
+// The kernel recurses on terms, which can be deep (long application spines, nested lets, proofs built by tactics), so
+// it runs on a large stack; the pages are only used as needed.
+const STACK_SIZE: usize = 1 << 30;
+
 fn main() {
+    match std::thread::Builder::new().stack_size(STACK_SIZE).spawn(run) {
+        Ok(h) => {
+            if h.join().is_err() {
+                std::process::exit(101);
+            }
+        }
+        Err(_) => run(),
+    }
+}
+
+fn run() {
     let args: Vec<String> = std::env::args().collect();
     if args.len() == 2 && args[1].as_str() == "prelude" {
         match load_prelude() {

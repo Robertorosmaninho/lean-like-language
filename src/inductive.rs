@@ -144,6 +144,12 @@ struct Block {
     elim_level: Level, // Param(nl) while building, if the recursors eliminate into any universe
     elim_param: bool,
     k_target: bool,
+    // Lean 4.38 (export format 3.2.0): the flags of each type, auxiliary ones included, which are inputs to check.
+    // None: derived as Lean 4.37 did.
+    flags_in: Option<Vec<IndFlags>>,
+    flags: Vec<IndFlags>, // per type, by `init_flags`
+    impredicative: bool,
+    large_elim: bool,
 }
 
 impl Block {
@@ -317,7 +323,25 @@ impl Block {
                 }
             };
             let aux_ty = self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&j_ty, &i_lvls), i_np, &args[..i_np])?);
+            // The container's indices must not range over the block: `Fam T : T → Type` for `inductive Fam (A : Type) : A →
+            // Type` would make the block inductive-inductive, which the kernel does not support.
+            if self.has_ind_occ(&aux_ty) {
+                return Err(format!(
+                    "invalid nested inductive datatype `{}`: its indices mention the types being declared",
+                    env.consts[i_id as usize].name
+                ));
+            }
             let aux_id = env.reserve(aux_name.as_str(), self.lparams.clone(), aux_ty.clone())?;
+            // Lean 4.38: the auxiliary type is as impredicative and as large-eliminating as the block, keeps the
+            // container's K and projections, and has no eta
+            if let Some(fi) = &mut self.flags_in {
+                let jf = match &env.consts[j_id as usize].kind {
+                    Kind::Ind(iv) => iv.flags,
+                    _ => IndFlags::default(),
+                };
+                let (imp, le) = (fi[0].impredicative, fi[0].large_elim);
+                fi.push(IndFlags { impredicative: imp, k: jf.k, projs: jf.projs, eta: false, large_elim: le });
+            }
             let jas = mk_app_n(&mk_const(j_id, i_lvls.clone()), &args[..i_np]);
             let jparams = self.replace_params(&jas, as_);
             self.aux.push(Aux { nested: jparams, ind: aux_id });
@@ -618,8 +642,29 @@ impl Block {
             if first {
                 self.result_level = l.clone();
                 self.is_not_zero = level_never_zero(&l);
-            } else if !level_eq(&l, &self.result_level) {
-                return Err("mutually inductive types must live in the same universe".to_string());
+                match &self.flags_in {
+                    Some(fi) => {
+                        self.impredicative = fi[0].impredicative;
+                        self.large_elim = fi[0].large_elim;
+                        if self.impredicative && !level_is_zero(&l) {
+                            return Err("inductive datatype marked as impredicative must always live in Prop".to_string());
+                        }
+                    }
+                    // Lean 4.37: inductive predicates are impredicative
+                    None => self.impredicative = level_is_zero(&l),
+                }
+            } else {
+                if !level_eq(&l, &self.result_level) {
+                    return Err("mutually inductive types must live in the same universe".to_string());
+                }
+                if let Some(fi) = &self.flags_in {
+                    if fi[idx].impredicative != self.impredicative {
+                        return Err("mutually defined inductive types must all have the same impredicativity tag".to_string());
+                    }
+                    if fi[idx].large_elim != self.large_elim {
+                        return Err("mutually defined inductive types must all have the same large elimination tag".to_string());
+                    }
+                }
             }
             self.nindices.push(n);
             first = false;
@@ -643,6 +688,17 @@ impl Block {
         false
     }
 
+    // The types with their types but not yet inductive: the constructors are checked so (lean4#16649).
+    fn declare_types_as_axioms(&mut self, env: &mut Env) {
+        let mut i = 0;
+        while i < self.ind_ids.len() {
+            let id = self.ind_ids[i];
+            let name = env.consts[id as usize].name.clone();
+            env.set(id, Const { name, lparams: self.lparams.clone(), ty: self.tys[i].clone(), kind: Kind::Axiom });
+            i += 1;
+        }
+    }
+
     fn declare_types(&mut self, env: &mut Env) {
         let is_rec = self.is_rec();
         let mut i = 0;
@@ -662,6 +718,7 @@ impl Block {
                         all: self.ind_ids.clone(),
                         is_rec,
                         nnested: 0,
+                        flags: self.flags[i],
                     }),
                 },
             );
@@ -691,7 +748,7 @@ impl Block {
                         t = instantiate1(&b, &mk_fvar(self.params[i]));
                     } else {
                         let s = self.tc(env).ensure_type(&d)?;
-                        if !(level_geq(&self.result_level, &s) || level_is_zero(&self.result_level)) {
+                        if !(self.impredicative || level_geq(&self.result_level, &s)) {
                             return Err(format!(
                                 "universe level of type_of(arg #{}) of `{}` is too big for the corresponding inductive datatype",
                                 i + 1,
@@ -800,6 +857,105 @@ impl Block {
             }
             self.k_target = n == self.nparams;
         }
+    }
+
+    // The flags of each type: checked against the kernel's conditions (Lean 4.38), or derived (Lean 4.37).
+    fn init_flags(&mut self, env: &Env) -> Result<(), String> {
+        let n = self.ind_ids.len();
+        let is_rec = self.is_rec();
+        let fi = match self.flags_in.clone() {
+            Some(fi) => fi,
+            None => {
+                self.init_k_target();
+                self.large_elim = !self.elim_only_at_zero(env)?;
+                let mut idx = 0;
+                while idx < n {
+                    let projs = self.ctor_tys[idx].len() == 1;
+                    self.flags.push(IndFlags {
+                        impredicative: self.impredicative,
+                        k: self.k_target,
+                        projs,
+                        eta: projs && self.nindices[idx] == 0 && !is_rec,
+                        large_elim: self.large_elim,
+                    });
+                    idx += 1;
+                }
+                return Ok(());
+            }
+        };
+        if fi.len() != n {
+            return Err("internal error: flags of the auxiliary types".to_string());
+        }
+        // projections and eta
+        let mut idx = 0;
+        while idx < n {
+            let f = fi[idx];
+            if !f.projs {
+                if f.eta {
+                    return Err("type cannot have eta with no projections".to_string());
+                }
+            } else {
+                if self.ctor_tys[idx].len() != 1 {
+                    return Err("type cannot have projections: it doesn't have exactly one constructor".to_string());
+                }
+                if self.nindices[idx] != 0 {
+                    return Err("types cannot have projections: it has indices".to_string());
+                }
+                if self.impredicative {
+                    return Err("impredicative types cannot have projections".to_string());
+                }
+                if f.eta && is_rec {
+                    return Err("recursive types cannot be eta-expandable".to_string());
+                }
+            }
+            idx += 1;
+        }
+        // K
+        self.k_target = fi[0].k;
+        if !self.k_target {
+            if fi[1..].iter().any(|f| f.k) {
+                return Err("type is incorrectly marked as K-like: not all types in the mutual block have the same `is_k` flag value".to_string());
+            }
+        } else {
+            if n != 1 {
+                return Err("type is incorrectly marked as K-like: mutual types cannot be K-like".to_string());
+            }
+            if !level_is_zero(&self.result_level) {
+                return Err("type is incorrectly marked as K-like: It doesn't always live in Prop".to_string());
+            }
+            if self.ctor_tys[0].len() != 1 {
+                return Err("type is incorrectly marked as K-like: It does not have exactly 1 constructor".to_string());
+            }
+            let mut it = self.ctor_tys[0][0].clone();
+            let mut i = 0;
+            while let K::Pi(_, b) = &it.k {
+                if i >= self.nparams {
+                    return Err("type is incorrectly marked as K-like: Its constructor has arguments".to_string());
+                }
+                it = b.clone();
+                i += 1;
+            }
+        }
+        // large elimination
+        if self.large_elim {
+            if self.impredicative {
+                return Err("type is incorrectly marked as having large elimination: impredicative types only eliminate to Prop".to_string());
+            }
+            if !self.is_not_zero {
+                if n > 1 {
+                    return Err("type is incorrectly marked as having large elimination: mutually recursive inductive predicates only eliminate to Prop".to_string());
+                }
+                let nc = self.ctor_tys[0].len();
+                if nc == 1 && !(fi[0].eta || self.k_target) {
+                    return Err("type is incorrectly marked as having large elimination: It can live in Prop and has one constructor, but is neither a K-like type or eta-expandable".to_string());
+                }
+                if nc > 1 {
+                    return Err("type is incorrectly marked as having large elimination: It can live in Prop but has more than one constructor".to_string());
+                }
+            }
+        }
+        self.flags = fi;
+        Ok(())
     }
 
     // `I As is` ~> (index of I, is)
@@ -958,8 +1114,15 @@ impl Block {
             rec_ty = self.mk_pi(&motives, &rec_ty);
             rec_ty = self.mk_pi(&self.param_exprs(), &rec_ty);
             let mut rules: Vec<RecRule> = Vec::new();
+            // Lean 4.38: the recursor of a type without large elimination does not compute (its rules are irrelevant)
+            let rule_less = self.flags_in.is_some() && !self.large_elim;
             let mut c = 0;
             while c < self.ctor_tys[d_idx].len() {
+                if rule_less {
+                    minor_idx += 1;
+                    c += 1;
+                    continue;
+                }
                 let (_, _, b_u, u, _) = shapes[minor_idx].clone();
                 let mut v: Vec<E> = Vec::new();
                 for ui in &u {
@@ -1071,8 +1234,14 @@ impl Env {
         nparams: usize,
         tys: Vec<E>,
         ctors: Vec<Vec<E>>,
+        flags: Option<Vec<IndFlags>>,
     ) -> Result<(), String> {
         let n = tys.len();
+        if let Some(f) = &flags {
+            if f.len() != n {
+                return Err("internal error: one set of flags per type".to_string());
+            }
+        }
         if n == 0 {
             return Err("invalid empty (mutual) inductive datatype declaration".to_string());
         }
@@ -1145,6 +1314,10 @@ impl Env {
             elim_level: Level::Zero,
             elim_param: false,
             k_target: false,
+            flags_in: flags,
+            flags: Vec::new(),
+            impredicative: false,
+            large_elim: false,
         };
         let r = self.run_block(&mut b, end);
         if r.is_err() {
@@ -1166,17 +1339,18 @@ impl Env {
             k += 1;
         }
         b.check_types(self)?;
-        b.declare_types(self);
+        b.declare_types_as_axioms(self);
         b.check_ctors(self)?;
+        b.init_flags(self)?;
+        b.declare_types(self);
         b.declare_ctors(self);
-        if b.elim_only_at_zero(self)? {
-            b.elim_level = Level::Zero;
-            b.elim_param = false;
-        } else {
+        if b.large_elim {
             b.elim_level = Level::Param(b.nl as u32);
             b.elim_param = true;
+        } else {
+            b.elim_level = Level::Zero;
+            b.elim_param = false;
         }
-        b.init_k_target();
         b.mk_recursors(self)?;
         if naux == 0 {
             return Ok(());

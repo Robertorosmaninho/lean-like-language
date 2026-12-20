@@ -1,0 +1,6 @@
+-- Universe equalities that hold for every value of the parameters, decided exactly.
+def m1.{u, v} : Sort (max u v) -> Sort (max v u) := fun (x : Sort (max u v)) => x
+def m2.{u} : Sort (max u (u + 1)) -> Sort (u + 1) := fun (x : Sort (max u (u + 1))) => x
+def i1.{u, v} : Sort (imax u (v + 1)) -> Sort (max u (v + 1)) := fun (x : Sort (imax u (v + 1))) => x
+def i2.{u} : Sort (imax u 0) -> Prop := fun (x : Sort (imax u 0)) => x
+def i3.{u, v} : Sort (imax u (imax v u)) -> Sort (imax (max u v) u) := fun (x : Sort (imax u (imax v u))) => x

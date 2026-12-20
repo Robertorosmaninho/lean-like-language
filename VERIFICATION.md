@@ -36,26 +36,26 @@ agree.
 | lll's own tests, before the fixes below | `leanchecker` 4.37.1 | | 180 | |
 | The same, 10 min, after them | `leanchecker` 4.37.1 | 9,744 | **0** | 153, all differences by design |
 | Arena, 30 min | `leanchecker` 4.38 | 58,800 | **0** | 3 slow rejections, 1 omitted recursor (both fixed below); 76 by design |
-| Arena, 20 min, release build (37f751b) | `leanchecker` 4.38 | 36,176 | **0** | 2, in the meta line, by design |
+| Arena, 20 min, release build (ef1fb61) | `leanchecker` 4.38 | 36,176 | **0** | 2, in the meta line, by design |
 
 Every earlier disagreement was replayed on the release build: the 180 accepted mutants are now rejected, and of the
 2,485 kept by the first arena campaigns one remains, the renamed `Bool` of the table below.
 
 What the fuzzing found, all fixed:
 
-- **An export claiming no format version was read as the oldest format**, with that kernel's rules (7d2f1c0). The
+- **An export claiming no format version was read as the oldest format**, with that kernel's rules (1fc4dfb). The
   version must now come first, and be one lll knows.
-- **lll's reader was more lenient than Lean's** (b654b90). It ignored what it did not need: binder names and
+- **lll's reader was more lenient than Lean's** (9bf8533). It ignored what it did not need: binder names and
   annotations, unknown keys, the redundant fields of inductive blocks (`induct`, `all`), and the names of a
   recursor's universes. It also compared recursors up to definitional equality. Lean rejected 919 such mutants that
   lll accepted. None made lll accept a false theorem, since lll checks with the recursors it generates itself. But
   the verdicts differed, so lll now reads the format with Lean's schema and compares as Lean's replay does.
-- **An index past 32 bits was truncated** (b654b90): term `4294967297` silently meant term `1`. It is now an error.
-- **A numeric name component past 64 bits was refused** (a73ac27). Lean reads any natural number there.
-- **Rejecting a term with much sharing could take minutes** (8a313f1): lll wrote the whole ill-typed term into its
+- **An index past 32 bits was truncated** (9bf8533): term `4294967297` silently meant term `1`. It is now an error.
+- **A numeric name component past 64 bits was refused** (480de68). Lean reads any natural number there.
+- **Rejecting a term with much sharing could take minutes** (b66d51b): lll wrote the whole ill-typed term into its
   message, and a DAG can be exponentially large as text. Messages now stop after 4,000 nodes; such mutants are
   rejected in 0.8 s, where Lean takes 1 s.
-- **An inductive block had to list its recursors** (37f751b). Lean's replay adds those the kernel generates; lll
+- **An inductive block had to list its recursors** (ef1fb61). Lean's replay adds those the kernel generates; lll
   now does too, and still checks that each one listed is one of them.
 
 CI fuzzes for 5 minutes on every change and for 50 minutes every week, with Lean 4.38's `leanchecker` as the oracle.

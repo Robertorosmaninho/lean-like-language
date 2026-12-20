@@ -1,6 +1,6 @@
 # Benchmarks
 
-Every lll number here was measured with commit 37f751b, the proved Rattle build at `-O3`, on one machine: Intel
+Every lll number here was measured with commit ef1fb61, the proved Rattle build at `-O3`, on one machine: Intel
 i9-13900K, Ubuntu 24.04, every run pinned to the P-cores (`taskset -c 0-15`) with nothing else running. Times are
 CPU time (user) unless marked wall; memory is peak resident memory. Both come from GNU `time`. Lean is the release
 each workload pins.
@@ -79,7 +79,7 @@ evaluation-heavy ones:
 
 ## Proofs by computation: van der Waerden numbers
 
-This and the front-end tables were measured with commit a18d6f7. The commits since then change only the export
+This and the front-end tables were measured with commit 38a87e3. The commits since then change only the export
 reader, which these do not use.
 
 This is a table of van der Waerden numbers proved by exhaustive search in **4,366 lemmas** of the form

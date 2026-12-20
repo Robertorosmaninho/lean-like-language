@@ -909,6 +909,8 @@ pub struct Env {
     // neither unsafe nor partial ones, partial ones may not use unsafe ones (`Tc::infer`, as Lean's `infer_constant`).
     pub safety: HashMap<u32, Safety>,
     pub mode: Safety,
+    // Whether to keep notes to itself: all but one of the threads of `lll export -j` do, as they print the same ones.
+    pub quiet: bool,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -971,6 +973,7 @@ impl Env {
             renovated: false,
             safety: HashMap::new(),
             mode: Safety::Safe,
+            quiet: false,
             trusted: false,
         }
     }

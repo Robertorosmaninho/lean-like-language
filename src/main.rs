@@ -109,7 +109,7 @@ fn fail(e: String) -> ! {
 
 // The kernel recurses on terms, which can be deep (long application spines, nested lets, proofs built by tactics), so
 // it runs on a large stack; the pages are only used as needed.
-const STACK_SIZE: usize = 1 << 30;
+pub const STACK_SIZE: usize = 1 << 30;
 
 fn main() {
     match std::thread::Builder::new().stack_size(STACK_SIZE).spawn(run) {
@@ -132,11 +132,19 @@ fn run() {
         return;
     }
     if args.len() < 3 {
-        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll export FILE.ndjson | lll prelude");
+        eprintln!("usage: lll check|run FILE [--no-proofs] | lll c FILE OUT.c | lll core FILE | lll export FILE.ndjson [-j N] | lll prelude");
         std::process::exit(2);
     }
     if args[1].as_str() == "export" {
-        match export::check_file(args[2].as_str()) {
+        let jobs = match args.get(3).map(|s| s.as_str()) {
+            None => 1,
+            Some("-j") => match args.get(4).and_then(|n| n.parse::<usize>().ok()) {
+                Some(n) if n >= 1 && args.len() == 5 => n,
+                _ => fail("usage: lll export FILE.ndjson [-j N], N >= 1".to_string()),
+            },
+            Some(_) => fail("usage: lll export FILE.ndjson [-j N]".to_string()),
+        };
+        match export::check_file(args[2].as_str(), jobs) {
             Ok(n) => println!("ok: {} declarations checked", n),
             Err(e) => fail(e),
         }

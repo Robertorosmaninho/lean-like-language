@@ -327,6 +327,8 @@ struct Loader {
     decls: usize,
     trace: bool,
     blocks: Vec<Block>, // blocks of unsafe or partial definitions still being read
+    part: (usize, usize), // this thread checks the proofs of theorems number `part.0` modulo `part.1` (`check_file`)
+    thms: usize,          // theorems read so far
 }
 
 // Unsafe and partial definitions come as blocks (Lean's `mutualDefnDecl`, even for one): each may refer to itself and
@@ -788,7 +790,17 @@ impl Loader {
         let ty = self.term(x.idx("type")?, &ps, &name)?;
         let val = self.term(x.idx("value")?, &ps, &name)?;
         let kind = if what == 1 { Kind::Thm(val) } else { Kind::Opaque(val) };
-        let id = self.env.add_value(name.as_str(), lps, ty, kind, true).map_err(|e| format!("`{}`: {}", name, e))?;
+        let mine = what != 1 || self.thms % self.part.1 == self.part.0;
+        if what == 1 {
+            self.thms += 1;
+        }
+        let id = if mine {
+            self.env.add_value(name.as_str(), lps, ty, kind, true)
+        } else {
+            // another thread checks this proof; the environment is the same, as checking does not change it
+            self.env.check_header(name.as_str(), &lps, &ty).and_then(|_| self.env.add_value(name.as_str(), lps, ty, kind, false))
+        }
+        .map_err(|e| format!("`{}`: {}", name, e))?;
         if is_unsafe(x) {
             self.env.safety.insert(id, Safety::Unsafe);
         }
@@ -1102,11 +1114,47 @@ fn rename_level(l: &Level, ps: &[u32]) -> Result<Level, u32> {
 }
 
 // Checks every declaration of the export, in order. Returns the number of declarations checked.
-pub fn check_file(path: &str) -> Result<usize, String> {
+// Checks an export. With `jobs` > 1, as many threads read it, each building the same environment, and each checks the
+// proofs of a share of the theorems (which take most of the time, and which nothing else depends on but by their
+// types): every proof is checked once, and the file is accepted if every thread accepts it. Of the errors, the
+// earliest is reported, as with one thread.
+pub fn check_file(path: &str, jobs: usize) -> Result<usize, String> {
+    if jobs <= 1 || std::env::var("LLL_TRACE").is_ok() {
+        return check_part(path, (0, 1)).map_err(|(_, e)| e);
+    }
+    let mut hs = Vec::new();
+    for me in 0..jobs {
+        let p = path.to_string();
+        match std::thread::Builder::new().stack_size(crate::STACK_SIZE).spawn(move || check_part(p.as_str(), (me, jobs))) {
+            Ok(h) => hs.push(h),
+            Err(_) => return Err("could not start a thread".to_string()),
+        }
+    }
+    let mut n = 0;
+    let mut first: Option<(usize, String)> = None;
+    for h in hs {
+        match h.join() {
+            Ok(Ok(k)) => n = k,
+            Ok(Err((l, e))) => {
+                if first.as_ref().map_or(true, |f| l < f.0) {
+                    first = Some((l, e));
+                }
+            }
+            Err(_) => return Err("a thread failed".to_string()),
+        }
+    }
+    match first {
+        Some((_, e)) => Err(e),
+        None => Ok(n),
+    }
+}
+
+// The errors come with the line they are on, to tell the earliest.
+fn check_part(path: &str, part: (usize, usize)) -> Result<usize, (usize, String)> {
     use std::io::BufRead;
     let file = match std::fs::File::open(path) {
         Ok(f) => f,
-        Err(_) => return Err(format!("could not read {}", path)),
+        Err(_) => return Err((0, format!("could not read {}", path))),
     };
     let mut rd = std::io::BufReader::with_capacity(1 << 20, file);
     let mut ld = Loader {
@@ -1119,7 +1167,10 @@ pub fn check_file(path: &str) -> Result<usize, String> {
         decls: 0,
         trace: std::env::var("LLL_TRACE").is_ok(),
         blocks: Vec::new(),
+        part,
+        thms: 0,
     };
+    ld.env.quiet = part.0 != 0;
     let mut lineno = 0;
     let mut line = String::new();
     loop {
@@ -1127,18 +1178,18 @@ pub fn check_file(path: &str) -> Result<usize, String> {
         match rd.read_line(&mut line) {
             Ok(0) => break,
             Ok(_) => {}
-            Err(_) => return Err(format!("could not read {} (line {})", path, lineno + 1)),
+            Err(_) => return Err((lineno + 1, format!("could not read {} (line {})", path, lineno + 1))),
         }
         lineno += 1;
         let t = line.trim_end_matches(['\n', '\r']);
         if t.is_empty() {
             continue;
         }
-        let j = parse_json(t).map_err(|e| format!("line {}: {}", lineno, e))?;
-        ld.line(&j).map_err(|e| format!("line {}: {}", lineno, e))?;
+        let j = parse_json(t).map_err(|e| (lineno, format!("line {}: {}", lineno, e)))?;
+        ld.line(&j).map_err(|e| (lineno, format!("line {}: {}", lineno, e)))?;
     }
     if let Some(b) = ld.blocks.first() {
-        return Err(format!("`{}`: some definitions of its mutual block are missing", b.all[0]));
+        return Err((lineno + 1, format!("`{}`: some definitions of its mutual block are missing", b.all[0])));
     }
     Ok(ld.decls)
 }

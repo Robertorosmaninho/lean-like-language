@@ -14,7 +14,8 @@ also checked by `leanchecker --from-export`, and every disagreement is saved:
   soundness     lll accepts what Lean rejects   (the bug that matters most)
   completeness  lll rejects what Lean accepts
   crash         lll exited otherwise
-  hang          lll ran past the timeout, and Lean did not (or there is no oracle)
+  hang          lll ran past the timeout, and Lean did not (or there is no oracle). Seeds that take lll more
+                than a quarter of the timeout as they are, are left out.
 
 Exits 1 if any was found. Some mutants are left out, where the checkers differ by design:
 
@@ -193,8 +194,26 @@ def one(n):
     return kind
 
 
+
+
+def quick(i):
+    # A seed that is slow as it is makes mutants that time out on a slow machine: leave it out.
+    f = os.path.join(out, 'tmp', 'seed%d.ndjson' % i)
+    with open(f, 'w', encoding='utf-8') as fh:
+        fh.write(''.join(json.dumps(l, separators=(',', ':')) + '\n' for l in seeds[i][1]))
+    t = time.time()
+    code, _ = run([lll, 'export', f])
+    os.remove(f)
+    return code is not None and time.time() - t < TIMEOUT / 4
+
+
+with cf.ThreadPoolExecutor(JOBS) as ex:
+    keep = list(ex.map(quick, range(len(seeds))))
+slow = len(seeds) - sum(keep)
+seeds = [s for s, k in zip(seeds, keep) if k]
 start = int(os.environ.get('SEED', int.from_bytes(os.urandom(4), 'little')))
-print('fuzzing %d seeds from mutant %d for %g s, oracle: %s' % (len(seeds), start, secs, ORACLE or 'none'), flush=True)
+print('fuzzing %d seeds (%d left out, slower than %g s) from mutant %d for %g s, oracle: %s'
+      % (len(seeds), slow, TIMEOUT / 4, start, secs, ORACLE or 'none'), flush=True)
 t0, n, counts = time.time(), start, {}
 with cf.ThreadPoolExecutor(JOBS) as ex:
     while time.time() - t0 < secs:

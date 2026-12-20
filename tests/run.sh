@@ -98,7 +98,7 @@ for f in arena/good/*.ndjson.gz arena/bad/*.ndjson.gz; do
   same "$f" "$tmp/arena.ndjson"
 done
 
-# .olean files (tests/olean/Fix.lean says how Fix.olean.gz is made, with Lean 4.37.1): every constant must check, and
+# .olean files (tests/olean/Fix.lean and Small.lean say how they are made, with Lean 4.37.1): every constant must check, and
 # each damaged copy must be an error (never a crash).
 gzip -dc olean/Fix.olean.gz >"$tmp/Fix.olean"
 for j in 1 3; do
@@ -106,19 +106,42 @@ for j in 1 3; do
   [ "$got" = "ok: 140 declarations checked" ] || { echo "FAILED (-j $j): olean/Fix ($got)"; fail=1; }
 done
 check error "olean: unknown module" env LEAN_PATH="$tmp" "$lll" olean Nope.Fix
-damage() { # description: copies Fix.olean to bad.olean, then runs the remaining command on it
+src=Fix
+damage() { # description: copies $src.olean to bad.olean, then runs the remaining command on it
   local what=$1; shift
-  cp "$tmp/Fix.olean" "$tmp/bad.olean"
+  cp "$tmp/$src.olean" "$tmp/bad.olean"
   "$@"
-  check error "olean/Fix ($what)" "$lll" olean "$tmp/bad.olean"
+  check error "olean/$src ($what)" "$lll" olean "$tmp/bad.olean"
 }
 poke() { printf "$2" | dd of="$tmp/bad.olean" bs=1 seek="$1" conv=notrunc 2>/dev/null; } # offset, byte
 damage "2^64 read as 2^65" poke 85792 '\002'
 damage "not an .olean" poke 0 'x'
 damage "unknown version" poke 5 '\011'
 damage "data past the end of the file" poke 95 '\001'
-cut_at() { head -c "$1" "$tmp/Fix.olean" >"$tmp/bad.olean"; }
+cut_at() { head -c "$1" "$tmp/$src.olean" >"$tmp/bad.olean"; }
 for n in 50 4096 85800 237786; do damage "cut at $n bytes" cut_at $n; done
+damage "version 2: unframed" poke 5 '\002'
+# Big numbers in Lean's own encoding (32-bit digits), as before 4.38 without GMP; closures, in the trailer.
+for src in SmallNoGmp SmallClosure; do
+  gzip -dc "olean/$src.olean.gz" >"$tmp/$src.olean"
+  check ok "olean/$src" "$lll" olean "$tmp/$src.olean"
+done
+src=SmallNoGmp
+damage "2^64 read as 2^65" poke 5040 '\002'
+damage "negative" poke 5008 '\001'
+damage "digits past the end of the file" poke 5023 '\177'
+damage "GMP's flag" poke 6 '\001'
+src=SmallClosure
+cp "$tmp/SmallClosure.olean" "$tmp/v3.olean"
+printf '\003' | dd of="$tmp/v3.olean" bs=1 seek=5 conv=notrunc 2>/dev/null
+check ok "olean/SmallClosure (version 3, as Lean 4.33 to 4.36 with closures)" "$lll" olean "$tmp/v3.olean"
+damage "closure offset not at a closure" poke 29308 '\020'
+damage "closure offset out of the data" poke 29313 '\001'
+damage "two closures" poke 29304 '\002'
+damage "no library" poke 29316 '\000'
+damage "library name past the end" poke 29328 '\005'
+damage "a byte after the trailer" eval 'printf x >>"$tmp/bad.olean"'
+for n in 29300 29310 29330; do damage "cut at $n bytes" cut_at $n; done
 # The .olean files of a Lean toolchain, when there is one: Init.Prelude, a module of the module system (three parts).
 if lib=$(lean --print-libdir 2>/dev/null) && [ -f "$lib/Init/Prelude.olean" ]; then
   check ok "olean: Init.Prelude ($lib)" env LEAN_PATH="$lib" "$lll" olean Init.Prelude

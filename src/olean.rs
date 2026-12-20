@@ -28,6 +28,7 @@ use std::rc::Rc;
 // The fixed header: "olean", version, flags, Lean's version (33 bytes), githash (40), base address.
 const HEADER: usize = 88;
 const MAX_CTOR_TAG: u8 = 243;
+const TAG_CLOSURE: u8 = 245;
 const TAG_ARRAY: u8 = 246;
 const TAG_SARRAY: u8 = 248;
 const TAG_STRING: u8 = 249;
@@ -43,9 +44,10 @@ struct Part {
     slot0: usize, // the slot (`Table`) of its first word
 }
 
-// The `.olean` versions lll reads: 2 (Lean 4.33 to 4.36), 4 (4.37: the data is framed by its size and a trailer)
-// and 5 (4.38: and big numbers are byte arrays). In versions 2 and 4, bit 0 of the flags says big numbers are GMP's.
-fn read_part(path: &str) -> Result<(Part, u8), String> {
+// The `.olean` versions lll reads: 2 (Lean 4.33 to 4.36), 3 (the same, with closures: the data is framed by its size
+// and a trailer), 4 (4.37: always framed) and 5 (4.38: and big numbers are byte arrays). Up to version 4, bit 0 of
+// the flags says whether big numbers are GMP's or Lean's own. Returned: the part, its version, and that bit.
+fn read_part(path: &str) -> Result<(Part, u8, bool), String> {
     let bytes = std::fs::read(path).map_err(|_| format!("could not read {}", path))?;
     let bad = |what: &str| format!("{}: {}", path, what);
     if bytes.len() < HEADER || &bytes[..5] != b"olean" {
@@ -53,9 +55,9 @@ fn read_part(path: &str) -> Result<(Part, u8), String> {
     }
     let (version, flags) = (bytes[5], bytes[6]);
     match (version, flags) {
-        (2 | 4, 1) | (5, 0) => {}
-        (2 | 4 | 5, _) => return Err(bad("big numbers in an encoding lll does not read")),
-        _ => return Err(bad(&format!(".olean version {} (lll reads versions 2, 4 and 5)", version))),
+        (2..=4, 0 | 1) | (5, 0) => {}
+        (2..=5, _) => return Err(bad("unknown flags")),
+        _ => return Err(bad(&format!(".olean version {} (lll reads versions 2 to 5)", version))),
     }
     let base = u64_at(&bytes, 80).unwrap_or(0);
     let (start, end) = if version == 2 {
@@ -67,18 +69,48 @@ fn read_part(path: &str) -> Result<(Part, u8), String> {
             return Err(bad("truncated"));
         }
         let end = start + size as usize;
-        // the trailer: the closures (none in module data), then the libraries they need
-        match u32_at(&bytes, end) {
-            Some(0) => {}
-            Some(_) => return Err(bad("closures in module data")),
-            None => return Err(bad("truncated")),
-        }
+        trailer(&bytes, start, end).map_err(bad)?;
         (start, end)
     };
     if base % 8 != 0 || base.checked_add(bytes.len() as u64).is_none() || end - start < 8 || start % 8 != 0 {
         return Err(bad("malformed header"));
     }
-    Ok((Part { bytes, base, start, end, slot0: 0 }, version))
+    Ok((Part { bytes, base, start, end, slot0: 0 }, version, flags == 1))
+}
+
+// The trailer after the data: where the closures' code pointers are (data offsets of their `m_fun` field), then the
+// libraries that code is in (address, name). lll never runs a closure, and none can be in a declaration; the trailer
+// is only checked to be well formed, its offsets at closures of the data, and to end the file.
+fn trailer(b: &[u8], start: usize, end: usize) -> Result<(), &'static str> {
+    let n = u32_at(b, end).ok_or("truncated")? as usize;
+    let mut at = end + 4;
+    for _ in 0..n {
+        let off = u64_at(b, at).ok_or("truncated")?;
+        at += 8;
+        // `m_fun` is the word after the header: the closure starts 8 bytes before
+        let o = off
+            .checked_sub(8)
+            .filter(|o| o % 8 == 0 && *o + 24 <= (end - start) as u64)
+            .ok_or("a closure offset out of the data")?;
+        let o = start + o as usize;
+        let fixed = u16::from_le_bytes([b[o + 18], b[o + 19]]) as usize;
+        if b[o + 7] != TAG_CLOSURE || o + 24 + 8 * fixed > end {
+            return Err("a closure offset that is not at a closure");
+        }
+    }
+    let libs = u32_at(b, at).ok_or("truncated")?;
+    if n == 0 && libs != 0 {
+        return Err("libraries without closures");
+    }
+    at += 4;
+    for _ in 0..libs {
+        let len = u32_at(b, at + 8).ok_or("truncated")? as usize;
+        at = at.checked_add(12 + len).filter(|a| *a <= b.len()).ok_or("truncated")?;
+    }
+    if at != b.len() {
+        return Err("bytes after the trailer");
+    }
+    Ok(())
 }
 
 fn u64_at(b: &[u8], i: usize) -> Option<u64> {
@@ -95,6 +127,7 @@ fn u32_at(b: &[u8], i: usize) -> Option<u32> {
 struct Mem {
     parts: Vec<Part>,
     v5: bool,
+    gmp: bool,
 }
 
 // An object: its bytes are `b[at..]`, cut at the end of its part's data; `addr` is its address.
@@ -286,7 +319,7 @@ impl Mem {
         Ok(v)
     }
 
-    // A `Nat`: a boxed scalar, or a big number (GMP's, or from Lean 4.38 a byte array of 64-bit digits).
+    // A `Nat`: a boxed scalar, or a big number: GMP's, Lean's own, or from Lean 4.38 a byte array of 64-bit digits.
     fn nat(&self, p: u64) -> Result<Nat, String> {
         if p & 1 == 1 {
             return Ok(Nat::Small(p >> 1));
@@ -302,11 +335,23 @@ impl Mem {
             }
             return Ok(from_limbs(digits(&b[..b.len() / 8 * 8])));
         }
-        // GMP: header, then `int alloc, int size, limb *d`, then the limbs
         let o = self.obj(p)?;
         if o.tag() != TAG_MPZ {
             return Err("expected a number".to_string());
         }
+        if !self.gmp {
+            // Lean's own: header, then `bool sign, size_t size, uint32 *digits`, then the 32-bit digits
+            let n = o.word(16)?;
+            if o.bytes(8, 1)?[0] != 0 || n == 0 || n > (o.b.len() - o.at) as u64 / 4 {
+                return Err("malformed big number".to_string());
+            }
+            let b = o.bytes(32, 4 * n as usize)?;
+            let half = |i: usize| b.get(4 * i..4 * i + 4).map_or(0, |c| u32::from_le_bytes([c[0], c[1], c[2], c[3]]));
+            return Ok(from_limbs(
+                (0..(n as usize).div_ceil(2)).map(|i| half(2 * i) as u64 | ((half(2 * i + 1) as u64) << 32)).collect(),
+            ));
+        }
+        // GMP: header, then `int alloc, int size, limb *d`, then the limbs
         let size = o.bytes(12, 4)?;
         let n = i32::from_le_bytes([size[0], size[1], size[2], size[3]]);
         if n <= 0 {
@@ -1102,7 +1147,7 @@ struct Run {
     thm_all: HashMap<u32, Vec<u32>>,
     done: HashSet<String>,
     busy: HashSet<String>,
-    version: Option<u8>,
+    version: Option<(u8, bool)>, // and whether big numbers are GMP's
 }
 
 // The module name `A.B.C` as its components.
@@ -1138,11 +1183,11 @@ impl Run {
             return Err(format!("`{}` imports itself", label));
         }
         let at = |e: String| format!("{}: {}", label, e);
-        let (first, version) = read_part(file)?;
-        if self.version.is_some_and(|v| v != version) {
+        let (first, version, gmp) = read_part(file)?;
+        if self.version.is_some_and(|v| v != (version, gmp)) {
             return Err(at("an .olean of another Lean version".to_string()));
         }
-        let mut mem = Mem { parts: Vec::new(), v5: version == 5 };
+        let mut mem = Mem { parts: Vec::new(), v5: version == 5, gmp };
         mem.push(first);
         let root = |m: &Mem| -> Result<u64, String> {
             let p = m.parts.last().unwrap();
@@ -1169,7 +1214,7 @@ impl Run {
             let meta =
                 obj(vec![("meta", obj(vec![("format", obj(vec![("version", Json::Str(format.to_string()))]))]))]);
             ld.line(&meta)?;
-            self.version = Some(version);
+            self.version = Some((version, gmp));
         }
         for i in &imports {
             let f = self.find(i)?;
@@ -1177,8 +1222,8 @@ impl Run {
         }
         if is_module {
             for ext in ["server", "private"] {
-                let (p, v) = read_part(&format!("{}.{}", file, ext))?;
-                if v != version {
+                let (p, v, g) = read_part(&format!("{}.{}", file, ext))?;
+                if (v, g) != (version, gmp) {
                     return Err(at("parts of other Lean versions".to_string()));
                 }
                 if p.base < mem.parts.last().map(|q| q.base + q.bytes.len() as u64).unwrap_or(0) {

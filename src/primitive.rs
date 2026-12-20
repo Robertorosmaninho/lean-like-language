@@ -231,6 +231,18 @@ impl Env {
         let mut entries: Vec<(String, [u8; 32])> = Vec::new();
         let mut seen: HashMap<u32, ()> = HashMap::new();
         let mut todo: Vec<u32> = Vec::new();
+        // terms with universe parameters by id, as positions (the fingerprint must not depend on the file's names);
+        // kept alive, as the memo is by address
+        let mut keep: Vec<E> = Vec::new();
+        let mut pos = |e: &E, ps: &[u32]| -> E {
+            if ps.is_empty() || !e.lp() {
+                return e.clone();
+            }
+            let s: Vec<Level> = (0..ps.len() as u32).map(Level::Param).collect();
+            let r = inst_lparams(e, ps, &s);
+            keep.push(r.clone());
+            r
+        };
         let root = {
             let mut b = Vec::new();
             b.extend_from_slice(b"def");
@@ -246,12 +258,12 @@ impl Env {
             let k = &self.consts[c as usize];
             let mut b = Vec::new();
             b.extend_from_slice(&(k.lparams.len() as u64).to_le_bytes());
-            b.extend_from_slice(&h.expr(&k.ty, &mut todo));
+            b.extend_from_slice(&h.expr(&pos(&k.ty, &k.ps), &mut todo));
             match &k.kind {
                 Kind::Axiom => b.extend_from_slice(b"axiom"),
                 Kind::Defn(v, _) => {
                     b.extend_from_slice(b"def");
-                    b.extend_from_slice(&h.expr(v, &mut todo));
+                    b.extend_from_slice(&h.expr(&pos(v, &k.ps), &mut todo));
                 }
                 Kind::Thm(_) => b.extend_from_slice(b"thm"),
                 Kind::Opaque(_) => b.extend_from_slice(b"opaque"),

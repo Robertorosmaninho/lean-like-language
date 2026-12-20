@@ -364,7 +364,7 @@ impl<'a> P<'a> {
         self.expect_sym(":")?;
         let ty = self.expr()?;
         if kw.as_str() == "axiom" {
-            self.env.add_axiom(name.as_str(), lps, ty, true)?;
+            self.env.add_axiom(name.as_str(), lps, Vec::new(), ty, true)?;
             return Ok(());
         }
         self.expect_sym(":=")?;

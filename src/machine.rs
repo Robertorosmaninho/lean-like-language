@@ -536,7 +536,7 @@ impl<'a> Machine<'a> {
             }
         }
         let body = match &self.env.consts[c as usize].kind {
-            Kind::Defn(v, _) => if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, ls) },
+            Kind::Defn(v, _) => if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, &self.env.consts[c as usize].ps, ls) },
             _ => return Err(()),
         };
         let code = self.compile(&body);
@@ -560,7 +560,7 @@ impl<'a> Machine<'a> {
                 if self.nat_op(c).is_some() {
                     return Ok(St::Ret(Val::Pap(c, ls.clone(), self.no_args.clone())));
                 }
-                let body = if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, ls) };
+                let body = if ls.is_empty() || !v.lp() { v.clone() } else { inst_lparams(v, &env.consts[c as usize].ps, ls) };
                 St::Eval(self.compile(&body), None)
             }
             Kind::Ctor(_, _, np, nf) => {
@@ -741,7 +741,7 @@ impl<'a> Machine<'a> {
         let code = match found {
             Some(code) => code,
             None => {
-                let rhs = if ls.is_empty() || !rule.rhs.lp() { rule.rhs.clone() } else { inst_lparams(&rule.rhs, ls) };
+                let rhs = if ls.is_empty() || !rule.rhs.lp() { rule.rhs.clone() } else { inst_lparams(&rule.rhs, &[], ls) };
                 let code = self.compile(&rhs);
                 self.rules.entry(c).or_default().push((cidx as u32, ls.clone(), code.clone()));
                 code

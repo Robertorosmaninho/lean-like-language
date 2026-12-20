@@ -322,7 +322,7 @@ impl Block {
                     break n;
                 }
             };
-            let aux_ty = self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&j_ty, &i_lvls), i_np, &args[..i_np])?);
+            let aux_ty = self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&j_ty, &[], &i_lvls), i_np, &args[..i_np])?);
             // The container's indices must not range over the block: `Fam T : T → Type` for `inductive Fam (A : Type) : A →
             // Type` would make the block inductive-inductive, which the kernel does not support.
             if self.has_ind_occ(&aux_ty) {
@@ -357,7 +357,7 @@ impl Block {
                 };
                 let suffix = &cname[j_name.len()..];
                 let aux_c_name = format!("{}{}", aux_name, suffix);
-                let t = self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&cty, &i_lvls), i_np, &args[..i_np])?);
+                let t = self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&cty, &[], &i_lvls), i_np, &args[..i_np])?);
                 let cid = env.reserve(aux_c_name.as_str(), self.lparams.clone(), t.clone())?;
                 self.aux_ctor_of.push((cid, aux_id, c));
                 cids.push(cid);
@@ -438,7 +438,7 @@ impl Block {
     }
 
     fn nested_at(&self, nested: &E, as_: &[E], ls: &[Level]) -> E {
-        let n = inst_lparams(nested, ls);
+        let n = inst_lparams(nested, &[], ls);
         let p = &self.eparams;
         instantiate(&abstract_fvars(&n, p), as_)
     }
@@ -694,7 +694,7 @@ impl Block {
         while i < self.ind_ids.len() {
             let id = self.ind_ids[i];
             let name = env.consts[id as usize].name.clone();
-            env.set(id, Const { name, lparams: self.lparams.clone(), ty: self.tys[i].clone(), kind: Kind::Axiom });
+            env.set(id, Const { name, lparams: self.lparams.clone(), ps: Vec::new(), ty: self.tys[i].clone(), kind: Kind::Axiom });
             i += 1;
         }
     }
@@ -710,6 +710,7 @@ impl Block {
                 Const {
                     name,
                     lparams: self.lparams.clone(),
+                    ps: Vec::new(),
                     ty: self.tys[i].clone(),
                     kind: Kind::Ind(IndVal {
                         nparams: self.nparams,
@@ -792,6 +793,7 @@ impl Block {
                     Const {
                         name,
                         lparams: self.lparams.clone(),
+                    ps: Vec::new(),
                         ty: t,
                         kind: Kind::Ctor(self.ind_ids[idx], c, self.nparams, arity - self.nparams),
                     },
@@ -1149,7 +1151,7 @@ impl Block {
                     &self.param_exprs(),
                     &self.mk_lam(&motives, &self.mk_lam(&minors, &self.mk_lam(&b_u, &e_app))),
                 );
-                rules.push(RecRule { ctor: self.ctor_ids[d_idx][c], nfields: b_u.len(), rhs: inst_lparams(&rhs, &to_rec) });
+                rules.push(RecRule { ctor: self.ctor_ids[d_idx][c], nfields: b_u.len(), rhs: inst_lparams(&rhs, &[], &to_rec) });
                 minor_idx += 1;
                 c += 1;
             }
@@ -1160,7 +1162,8 @@ impl Block {
                 Const {
                     name,
                     lparams: rec_lparams.clone(),
-                    ty: inst_lparams(&rec_ty, &to_rec),
+                    ps: Vec::new(),
+                    ty: inst_lparams(&rec_ty, &[], &to_rec),
                     kind: Kind::Rec(RecVal {
                         ind: self.ind_ids[d_idx],
                         all: all_main.clone(),
@@ -1473,7 +1476,7 @@ impl Env {
         let mut k = 0;
         for (name, ty, rules, mut rv) in new_recs {
             rv.rules = rules;
-            let c = Const { name: name.clone(), lparams: rec_lparams.clone(), ty, kind: Kind::Rec(rv) };
+            let c = Const { name: name.clone(), lparams: rec_lparams.clone(), ps: Vec::new(), ty, kind: Kind::Rec(rv) };
             if k < n {
                 self.set(b.rec_ids[k], c);
             } else {

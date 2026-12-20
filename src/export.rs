@@ -646,7 +646,8 @@ impl Loader {
         Ok((names, ids))
     }
 
-    // A declaration's term with its universe parameters (named in the file) turned into positions.
+    // A term of an inductive block or of the quotient, with its universe parameters (named in the file) turned into
+    // positions, as the kernel builds those. Other declarations keep the names (`Const::ps`): their terms as read.
     fn term(&mut self, ie: usize, ps: &[u32], name: &str) -> Result<E, String> {
         let e = self.expr(ie)?;
         if !e.lp() {
@@ -659,10 +660,10 @@ impl Loader {
     fn axiom(&mut self, x: &Json) -> Result<(), String> {
         let name = self.name(x.idx("name")?)?.to_string();
         let (lps, ps) = self.lparams(x)?;
-        let ty = self.term(x.idx("type")?, &ps, &name)?;
+        let ty = self.expr(x.idx("type")?)?;
         let unsafe_ = is_unsafe(x);
         self.env.mode = if unsafe_ { Safety::Unsafe } else { Safety::Safe };
-        let r = self.env.add_axiom(name.as_str(), lps, ty, true);
+        let r = self.env.add_axiom(name.as_str(), lps, ps, ty, true);
         self.env.mode = Safety::Safe;
         let id = r.map_err(|e| format!("`{}`: {}", name, e))?;
         if unsafe_ {
@@ -686,9 +687,9 @@ impl Loader {
             let pending = Pending { name, lps, ps, ty: x.idx("type")?, val: x.idx("value")?, hint };
             return self.unsafe_defn(x, safety, pending);
         }
-        let ty = self.term(x.idx("type")?, &ps, &name)?;
-        let val = self.term(x.idx("value")?, &ps, &name)?;
-        self.env.add_value(name.as_str(), lps, ty, Kind::Defn(val, hint), true).map_err(|e| format!("`{}`: {}", name, e))?;
+        let ty = self.expr(x.idx("type")?)?;
+        let val = self.expr(x.idx("value")?)?;
+        self.env.add_value(name.as_str(), lps, ps, ty, Kind::Defn(val, hint), true).map_err(|e| format!("`{}`: {}", name, e))?;
         self.decls += 1;
         Ok(())
     }
@@ -743,8 +744,8 @@ impl Loader {
             if d.lps != b.defs[0].lps {
                 return Err("invalid mutual definition, declarations must have the same universe level parameters".to_string());
             }
-            let ty = self.term(d.ty, &d.ps, &d.name)?;
-            self.env.check_header(&d.name, &d.lps, &ty)?;
+            let ty = self.expr(d.ty)?;
+            self.env.check_header(&d.name, &d.lps, &d.ps, &ty)?;
             tys.push(ty);
         }
         let mut ids = Vec::new();
@@ -754,15 +755,15 @@ impl Loader {
         let mut i = 0;
         while i < b.defs.len() {
             let d = &b.defs[i];
-            let val = self.term(d.val, &d.ps, &d.name)?;
-            let c = Const { name: d.name.clone(), lparams: d.lps.clone(), ty: tys[i].clone(), kind: Kind::Defn(val, d.hint) };
+            let val = self.expr(d.val)?;
+            let c = Const { name: d.name.clone(), lparams: d.lps.clone(), ps: d.ps.clone(), ty: tys[i].clone(), kind: Kind::Defn(val, d.hint) };
             self.env.set(ids[i], c);
             self.env.safety.insert(ids[i], b.safety);
             i += 1;
         }
         for (d, id) in b.defs.iter().zip(ids.iter()) {
             let c = &self.env.consts[*id as usize];
-            self.env.check_value(&d.name, d.lps.len(), &c.ty, &c.kind).map_err(|e| format!("`{}`: {}", d.name, e))?;
+            self.env.check_value(&d.name, d.lps.len(), &d.ps, &c.ty, &c.kind).map_err(|e| format!("`{}`: {}", d.name, e))?;
         }
         self.decls += b.defs.len();
         Ok(())
@@ -787,18 +788,18 @@ impl Loader {
             return Err(format!("`{}`: a theorem cannot be unsafe", name));
         }
         let (lps, ps) = self.lparams(x)?;
-        let ty = self.term(x.idx("type")?, &ps, &name)?;
-        let val = self.term(x.idx("value")?, &ps, &name)?;
+        let ty = self.expr(x.idx("type")?)?;
+        let val = self.expr(x.idx("value")?)?;
         let kind = if what == 1 { Kind::Thm(val) } else { Kind::Opaque(val) };
         let mine = what != 1 || self.thms % self.part.1 == self.part.0;
         if what == 1 {
             self.thms += 1;
         }
         let id = if mine {
-            self.env.add_value(name.as_str(), lps, ty, kind, true)
+            self.env.add_value(name.as_str(), lps, ps, ty, kind, true)
         } else {
             // another thread checks this proof; the environment is the same, as checking does not change it
-            self.env.check_header(name.as_str(), &lps, &ty).and_then(|_| self.env.add_value(name.as_str(), lps, ty, kind, false))
+            self.env.check_header(name.as_str(), &lps, &ps, &ty).and_then(|_| self.env.add_value(name.as_str(), lps, ps, ty, kind, false))
         }
         .map_err(|e| format!("`{}`: {}", name, e))?;
         if is_unsafe(x) {

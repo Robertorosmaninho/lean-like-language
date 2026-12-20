@@ -149,14 +149,15 @@ fn lcompare_flat(a: &Level, b: &Level, mode: u32) -> Option<bool> {
     }
 }
 
-fn leval(l: &Level, assign: &[u64]) -> u64 {
+// The value of l with the parameters ps[i] set to assign[i].
+fn leval(l: &Level, ps: &[u32], assign: &[u64]) -> u64 {
     match l {
         Level::Zero => 0,
-        Level::Param(i) => assign[*i as usize],
-        Level::Succ(a) => leval(a, assign) + 1,
+        Level::Param(i) => ps.iter().position(|p| p == i).map_or(0, |k| assign[k]),
+        Level::Succ(a) => leval(a, ps, assign) + 1,
         Level::Max(a, b) => {
-            let x = leval(a, assign);
-            let y = leval(b, assign);
+            let x = leval(a, ps, assign);
+            let y = leval(b, ps, assign);
             if x > y {
                 x
             } else {
@@ -164,11 +165,11 @@ fn leval(l: &Level, assign: &[u64]) -> u64 {
             }
         }
         Level::IMax(a, b) => {
-            let y = leval(b, assign);
+            let y = leval(b, ps, assign);
             if y == 0 {
                 0
             } else {
-                let x = leval(a, assign);
+                let x = leval(a, ps, assign);
                 if x > y {
                     x
                 } else {
@@ -192,14 +193,22 @@ fn lcompare(a: &Level, b: &Level, mode: u32) -> bool {
         Some(p) => p,
         None => return lcompare_enum(a, b, mode), // unreachable: `lcompare_flat` only fails on such an `imax`
     };
-    let n = lnparams(a).max(lnparams(b));
-    let mut s: Vec<Level> = (0..n).map(Level::Param).collect();
-    s[p as usize] = Level::Zero;
-    if !lcompare(&level_inst(a, &s), &level_inst(b, &s), mode) {
+    if !lcompare(&level_set(a, p, &Level::Zero), &level_set(b, p, &Level::Zero), mode) {
         return false;
     }
-    s[p as usize] = lsucc(&Level::Param(p));
-    lcompare(&level_inst(a, &s), &level_inst(b, &s), mode)
+    let s = lsucc(&Level::Param(p));
+    lcompare(&level_set(a, p, &s), &level_set(b, p, &s), mode)
+}
+
+// l with the parameter p replaced by v.
+fn level_set(l: &Level, p: u32, v: &Level) -> Level {
+    match l {
+        Level::Param(q) if *q == p => v.clone(),
+        Level::Zero | Level::Param(_) => l.clone(),
+        Level::Succ(a) => lsucc(&level_set(a, p, v)),
+        Level::Max(a, b) => lmax(&level_set(a, p, v), &level_set(b, p, v)),
+        Level::IMax(a, b) => limax(&level_set(a, p, v), &level_set(b, p, v)),
+    }
 }
 
 // A parameter deciding whether the second argument of some `imax` in l is zero, if one is undecided.
@@ -239,14 +248,10 @@ fn lcompare_enum(a: &Level, b: &Level, mode: u32) -> bool {
     lparams_of(b, &mut ps);
     let np = ps.len();
     let k = (np as u64) * (ldepth(a) + ldepth(b) + 1);
-    let mut assign: Vec<u64> = Vec::new();
-    let top = ps.iter().fold(0u32, |m, p| if *p + 1 > m { *p + 1 } else { m });
-    while assign.len() < top as usize {
-        assign.push(0);
-    }
+    let mut assign: Vec<u64> = vec![0; np];
     loop {
-        let x = leval(a, &assign);
-        let y = leval(b, &assign);
+        let x = leval(a, &ps, &assign);
+        let y = leval(b, &ps, &assign);
         let ok = if mode == 0 { x == y } else { x >= y };
         if !ok {
             return false;
@@ -257,12 +262,11 @@ fn lcompare_enum(a: &Level, b: &Level, mode: u32) -> bool {
             if j == np {
                 return true;
             }
-            let p = ps[j] as usize;
-            if assign[p] < k {
-                assign[p] += 1;
+            if assign[j] < k {
+                assign[j] += 1;
                 break;
             }
-            assign[p] = 0;
+            assign[j] = 0;
             j += 1;
         }
     }
@@ -313,6 +317,34 @@ pub fn level_inst(l: &Level, s: &[Level]) -> Level {
         Level::Succ(a) => lsucc(&level_inst(a, s)),
         Level::Max(a, b) => lmax(&level_inst(a, s), &level_inst(b, s)),
         Level::IMax(a, b) => limax(&level_inst(a, s), &level_inst(b, s)),
+    }
+}
+
+// A constant's universe parameters are either positions (`ps` empty: Param(i) is the i-th) or the ids in `ps`, in
+// order (declarations read from an export keep the file's names: their terms are shared as read, not copied).
+pub fn level_subst(l: &Level, ps: &[u32], s: &[Level]) -> Level {
+    if ps.is_empty() {
+        return level_inst(l, s);
+    }
+    match l {
+        Level::Zero => Level::Zero,
+        Level::Param(i) => match ps.iter().position(|p| p == i) {
+            Some(k) if k < s.len() => s[k].clone(),
+            _ => l.clone(),
+        },
+        Level::Succ(a) => lsucc(&level_subst(a, ps, s)),
+        Level::Max(a, b) => lmax(&level_subst(a, ps, s), &level_subst(b, ps, s)),
+        Level::IMax(a, b) => limax(&level_subst(a, ps, s), &level_subst(b, ps, s)),
+    }
+}
+
+// Every parameter of l is one of ps.
+fn params_in(l: &Level, ps: &[u32]) -> bool {
+    match l {
+        Level::Zero => true,
+        Level::Param(i) => ps.contains(i),
+        Level::Succ(a) => params_in(a, ps),
+        Level::Max(a, b) | Level::IMax(a, b) => params_in(a, ps) && params_in(b, ps),
     }
 }
 
@@ -618,7 +650,30 @@ fn eq_core(a: &E, b: &E, seen: &mut Option<HashSet<(usize, usize)>>) -> bool {
 // Substitutions keep sharing: a node with more than one reference is rewritten once per binder depth (like the
 // Lean kernel's `replace_rec_fn` cache). Without this, terms that are small as graphs but huge as trees (proofs
 // produced by tactics) blow up.
-type SCache = HashMap<(usize, u32), E>;
+// Substitution caches, by node address (and binder offset): SipHash, the default, cost more than the lookups saved.
+type SCache = HashMap<(usize, u32), E, std::hash::BuildHasherDefault<AddrHasher>>;
+
+#[derive(Default)]
+pub struct AddrHasher(u64);
+
+impl std::hash::Hasher for AddrHasher {
+    // the table takes its bucket from the low bits and its tag from the top ones: spread both
+    fn finish(&self) -> u64 {
+        let x = self.0.wrapping_mul(0x9E37_79B9_7F4A_7C15);
+        x ^ (x >> 32)
+    }
+    fn write(&mut self, bytes: &[u8]) {
+        for b in bytes {
+            self.0 = self.0.rotate_left(8) ^ (*b as u64);
+        }
+    }
+    fn write_usize(&mut self, x: usize) {
+        self.0 = self.0.rotate_left(17) ^ (x as u64);
+    }
+    fn write_u32(&mut self, x: u32) {
+        self.0 = self.0.rotate_left(17) ^ (x as u64);
+    }
+}
 
 fn shared(e: &E) -> bool {
     Rc::strong_count(e) > 1 && matches!(e.k, K::App(_, _) | K::Lam(_, _) | K::Pi(_, _) | K::Let(_) | K::Proj(_, _, _))
@@ -672,7 +727,7 @@ pub fn instantiate(e: &E, vals: &[E]) -> E {
     if vals.is_empty() || e.lbr() == 0 {
         return e.clone();
     }
-    let mut cache: SCache = HashMap::new();
+    let mut cache: SCache = HashMap::default();
     inst_core(e, 0, vals, &mut cache)
 }
 
@@ -681,7 +736,7 @@ pub fn instantiate1(e: &E, v: &E) -> E {
         return e.clone();
     }
     let vals = vec![v.clone()];
-    let mut cache: SCache = HashMap::new();
+    let mut cache: SCache = HashMap::default();
     inst_core(e, 0, &vals, &mut cache)
 }
 
@@ -729,11 +784,11 @@ pub fn abstract_fvars(e: &E, fvs: &[u32]) -> E {
     if !e.fv() || fvs.is_empty() {
         return e.clone();
     }
-    let mut cache: SCache = HashMap::new();
+    let mut cache: SCache = HashMap::default();
     abst_core(e, 0, fvs, &mut cache)
 }
 
-fn inst_lp_core(e: &E, s: &[Level], cache: &mut SCache) -> E {
+fn inst_lp_core(e: &E, ps: &[u32], s: &[Level], cache: &mut SCache) -> E {
     if !e.lp() {
         return e.clone();
     }
@@ -745,22 +800,22 @@ fn inst_lp_core(e: &E, s: &[Level], cache: &mut SCache) -> E {
         }
     }
     let r = match &e.k {
-        K::Sort(l) => mk_sort(level_inst(l, s)),
+        K::Sort(l) => mk_sort(level_subst(l, ps, s)),
         K::Const(c, ls) => {
             let mut v = Vec::with_capacity(ls.len());
             for l in ls.iter() {
-                v.push(level_inst(l, s));
+                v.push(level_subst(l, ps, s));
             }
             mk_const(*c, Rc::new(v))
         }
-        K::App(f, a) => mk_app(inst_lp_core(f, s, cache), inst_lp_core(a, s, cache)),
-        K::Lam(t, b) => mk_lam(inst_lp_core(t, s, cache), inst_lp_core(b, s, cache)),
-        K::Pi(t, b) => mk_pi(inst_lp_core(t, s, cache), inst_lp_core(b, s, cache)),
+        K::App(f, a) => mk_app(inst_lp_core(f, ps, s, cache), inst_lp_core(a, ps, s, cache)),
+        K::Lam(t, b) => mk_lam(inst_lp_core(t, ps, s, cache), inst_lp_core(b, ps, s, cache)),
+        K::Pi(t, b) => mk_pi(inst_lp_core(t, ps, s, cache), inst_lp_core(b, ps, s, cache)),
         K::Let(lx) => {
             let (t, v, b) = (&lx.0, &lx.1, &lx.2);
-            mk_let(inst_lp_core(t, s, cache), inst_lp_core(v, s, cache), inst_lp_core(b, s, cache))
+            mk_let(inst_lp_core(t, ps, s, cache), inst_lp_core(v, ps, s, cache), inst_lp_core(b, ps, s, cache))
         }
-        K::Proj(st, i, x) => mk_proj(*st, *i, inst_lp_core(x, s, cache)),
+        K::Proj(st, i, x) => mk_proj(*st, *i, inst_lp_core(x, ps, s, cache)),
         _ => e.clone(),
     };
     if sh {
@@ -769,12 +824,13 @@ fn inst_lp_core(e: &E, s: &[Level], cache: &mut SCache) -> E {
     r
 }
 
-pub fn inst_lparams(e: &E, s: &[Level]) -> E {
+// e with the universe parameters `ps` (positions if empty, see `level_subst`) replaced by `s`.
+pub fn inst_lparams(e: &E, ps: &[u32], s: &[Level]) -> E {
     if !e.lp() || s.is_empty() {
         return e.clone();
     }
-    let mut cache: SCache = HashMap::new();
-    inst_lp_core(e, s, &mut cache)
+    let mut cache: SCache = HashMap::default();
+    inst_lp_core(e, ps, s, &mut cache)
 }
 
 // ------------------------------------------------------------------------------------------- environment
@@ -858,6 +914,7 @@ pub enum Kind {
 pub struct Const {
     pub name: String,
     pub lparams: Vec<String>,
+    pub ps: Vec<u32>, // the ids of the universe parameters, or empty for positions (`level_subst`)
     pub ty: E,
     pub kind: Kind,
 }
@@ -980,7 +1037,7 @@ impl Env {
         }
         let id = self.consts.len() as u32;
         self.names.insert(name.to_string(), id);
-        self.consts.push(Const { name: name.to_string(), lparams, ty, kind: Kind::Axiom });
+        self.consts.push(Const { name: name.to_string(), lparams, ps: Vec::new(), ty, kind: Kind::Axiom });
         Ok(id)
     }
 
@@ -1108,7 +1165,7 @@ impl Env {
     }
 
     // The header every declaration shares: distinct universe names and a type that is a type.
-    pub fn check_header(&self, name: &str, lparams: &[String], ty: &E) -> Result<(), String> {
+    pub fn check_header(&self, name: &str, lparams: &[String], ps: &[u32], ty: &E) -> Result<(), String> {
         let mut i = 0;
         while i < lparams.len() {
             let mut j = i + 1;
@@ -1123,16 +1180,16 @@ impl Env {
         if ty.lbr() != 0 || ty.fv() {
             return Err(format!("`{}`: the type has free variables", name));
         }
-        let mut tc = Tc::new(self, lparams.len() as u32);
+        let mut tc = Tc::new(self, lparams.len() as u32).univs(ps);
         tc.ensure_type(ty)?;
         Ok(())
     }
 
-    pub fn add_axiom(&mut self, name: &str, lparams: Vec<String>, ty: E, check: bool) -> Result<u32, String> {
+    pub fn add_axiom(&mut self, name: &str, lparams: Vec<String>, ps: Vec<u32>, ty: E, check: bool) -> Result<u32, String> {
         if check {
-            self.check_header(name, &lparams, &ty)?;
+            self.check_header(name, &lparams, &ps, &ty)?;
         }
-        self.push(Const { name: name.to_string(), lparams, ty, kind: Kind::Axiom })
+        self.push(Const { name: name.to_string(), lparams, ps, ty, kind: Kind::Axiom })
     }
 
     // `def` (with the height computed here), `theorem` and `opaque` from core syntax and the elaborator.
@@ -1151,21 +1208,21 @@ impl Env {
             let h = hint_regular(self.height_of(&val));
             Kind::Defn(val, h)
         };
-        self.add_value(name, lparams, ty, kind, check)
+        self.add_value(name, lparams, Vec::new(), ty, kind, check)
     }
 
     // Checks a declaration with a value (definition, theorem or opaque) and adds it. The value is checked without the
     // constant itself in the environment, so it cannot refer to itself.
-    pub fn add_value(&mut self, name: &str, lparams: Vec<String>, ty: E, kind: Kind, check: bool) -> Result<u32, String> {
+    pub fn add_value(&mut self, name: &str, lparams: Vec<String>, ps: Vec<u32>, ty: E, kind: Kind, check: bool) -> Result<u32, String> {
         if check {
-            self.check_header(name, &lparams, &ty)?;
-            self.check_value(name, lparams.len(), &ty, &kind)?;
+            self.check_header(name, &lparams, &ps, &ty)?;
+            self.check_value(name, lparams.len(), &ps, &ty, &kind)?;
         }
-        self.push(Const { name: name.to_string(), lparams, ty, kind })
+        self.push(Const { name: name.to_string(), lparams, ps, ty, kind })
     }
 
     // The value of a definition, theorem or opaque has its type.
-    pub fn check_value(&self, name: &str, nlparams: usize, ty: &E, kind: &Kind) -> Result<(), String> {
+    pub fn check_value(&self, name: &str, nlparams: usize, ps: &[u32], ty: &E, kind: &Kind) -> Result<(), String> {
         let val = match kind {
             Kind::Defn(v, _) | Kind::Thm(v) | Kind::Opaque(v) => v.clone(),
             _ => return Err(format!("`{}` has no value", name)),
@@ -1173,7 +1230,7 @@ impl Env {
         if val.lbr() != 0 || val.fv() {
             return Err(format!("`{}`: the value has free variables", name));
         }
-        let mut tc = Tc::new(self, nlparams as u32);
+        let mut tc = Tc::new(self, nlparams as u32).univs(ps);
         if let Kind::Thm(_) = kind {
             if !tc.is_prop(ty)? {
                 return Err(format!("the type of theorem `{}` is not a proposition", name));
@@ -1236,11 +1293,11 @@ impl Env {
         // propositions are types
         let quot_sort = if self.renovated { mk_sort(Level::Max(Rc::new(Level::Succ(Rc::new(Level::Zero))), Rc::new(u.clone()))) } else { sort_u.clone() };
         let quot_ty = mk_pi(sort_u.clone(), mk_pi(rel(0), quot_sort));
-        self.push(Const { name: "Quot".to_string(), lparams: us.clone(), ty: quot_ty, kind: Kind::Quot(QUOT_TYPE) })?;
+        self.push(Const { name: "Quot".to_string(), lparams: us.clone(), ps: Vec::new(), ty: quot_ty, kind: Kind::Quot(QUOT_TYPE) })?;
         let quot = |a: u32, r: u32| mk_app_n(&mk_const(quot_id, lu.clone()), &[mk_bvar(a), mk_bvar(r)]);
         // Quot.mk.{u} : {α : Sort u} → (r : α → α → Prop) → α → Quot r
         let mk_ty = mk_pi(sort_u.clone(), mk_pi(rel(0), mk_pi(mk_bvar(1), quot(2, 1))));
-        let mk_id = self.push(Const { name: "Quot.mk".to_string(), lparams: us.clone(), ty: mk_ty, kind: Kind::Quot(QUOT_MK) })?;
+        let mk_id = self.push(Const { name: "Quot.mk".to_string(), lparams: us.clone(), ps: Vec::new(), ty: mk_ty, kind: Kind::Quot(QUOT_MK) })?;
         // Quot.lift.{u,v} : {α : Sort u} → {r} → {β : Sort v} → (f : α → β) → (∀ a b, r a b → f a = f b) → Quot r → β
         let eq_v = mk_const(eq, Rc::new(vec![v.clone()]));
         // under α r β f a b (indices: b0 a1 f2 β3 r4 α5), r a b → f a = f b
@@ -1264,7 +1321,7 @@ impl Env {
                 ),
             ),
         );
-        self.push(Const { name: "Quot.lift".to_string(), lparams: uv, ty: lift_ty, kind: Kind::Quot(QUOT_LIFT) })?;
+        self.push(Const { name: "Quot.lift".to_string(), lparams: uv, ps: Vec::new(), ty: lift_ty, kind: Kind::Quot(QUOT_LIFT) })?;
         // Quot.ind.{u} : {α : Sort u} → {r} → {β : Quot r → Prop} → (∀ a, β (Quot.mk r a)) → ∀ q, β q
         let mk_a = mk_app_n(&mk_const(mk_id, lu.clone()), &[mk_bvar(3), mk_bvar(2), mk_bvar(0)]);
         let ind_ty = mk_pi(
@@ -1277,7 +1334,7 @@ impl Env {
                 ),
             ),
         );
-        self.push(Const { name: "Quot.ind".to_string(), lparams: us, ty: ind_ty, kind: Kind::Quot(QUOT_IND) })?;
+        self.push(Const { name: "Quot.ind".to_string(), lparams: us, ps: Vec::new(), ty: ind_ty, kind: Kind::Quot(QUOT_IND) })?;
         Ok(())
     }
 
@@ -1567,6 +1624,7 @@ pub struct Tc<'a> {
     pub lctx: Vec<E>,
     lets: HashMap<u32, E>, // the free variables bound by a `let`, with their values
     nlparams: u32,
+    ps: Vec<u32>, // the declaration's universe parameters by id, if it has them so (`level_subst`)
     whnf_cache: KMap<E>,
     whnf_core_cache: KMap<E>,
     infer_cache: KMap<E>,
@@ -1664,6 +1722,7 @@ impl<'a> Tc<'a> {
             lctx: Vec::new(),
             lets: HashMap::new(),
             nlparams,
+            ps: Vec::new(),
             whnf_cache: HashMap::default(),
             whnf_core_cache: HashMap::default(),
             infer_cache: HashMap::default(),
@@ -1678,6 +1737,12 @@ impl<'a> Tc<'a> {
             machine: None,
             fatal: None,
         }
+    }
+
+    // For a declaration whose universe parameters are the ids `ps` (positions if empty).
+    pub fn univs(mut self, ps: &[u32]) -> Tc<'a> {
+        self.ps = ps.to_vec();
+        self
     }
 
     pub fn with_lctx(env: &'a Env, nlparams: u32, lctx: Vec<E>) -> Tc<'a> {
@@ -2170,7 +2235,7 @@ impl<'a> Tc<'a> {
                 }
             }
         }
-        let r = inst_lparams(v, ls);
+        let r = inst_lparams(v, &self.env.consts[c as usize].ps, ls);
         match self.lp_cache.get_mut(&(c, slot)) {
             Some(list) => list.push((ls.clone(), r.clone())),
             None => {
@@ -2296,7 +2361,7 @@ impl<'a> Tc<'a> {
     }
 
     fn check_level(&self, l: &Level) -> Result<(), String> {
-        if lnparams(l) > self.nlparams {
+        if if self.ps.is_empty() { lnparams(l) > self.nlparams } else { !params_in(l, &self.ps) } {
             return Err("universe parameter out of scope".to_string());
         }
         Ok(())
@@ -2334,7 +2399,7 @@ impl<'a> Tc<'a> {
                         self.check_level(l)?;
                     }
                 }
-                inst_lparams(&info.ty, ls)
+                inst_lparams(&info.ty, &info.ps, ls)
             }
             K::Lit(_) | K::Str(_) | K::Bytes(_) => {
                 // the type of a literal is a constant: used like one (an unsafe `def String : Prop := False` must not
@@ -2407,7 +2472,7 @@ impl<'a> Tc<'a> {
             }
             _ => return Err(format!("invalid projection of `{}`", env.consts[st as usize].name)),
         };
-        let mut t = inst_lparams(&env.consts[ctor as usize].ty, &ls);
+        let mut t = inst_lparams(&env.consts[ctor as usize].ty, &env.consts[ctor as usize].ps, &ls);
         let mut k = 0;
         while k < np {
             t = self.whnf(&t);
@@ -2918,7 +2983,7 @@ impl<'a> Tc<'a> {
             Some(iv) => iv.ctors[0],
             None => return false,
         };
-        let mut ct = inst_lparams(&self.env.consts[ctor as usize].ty, &ls);
+        let mut ct = inst_lparams(&self.env.consts[ctor as usize].ty, &self.env.consts[ctor as usize].ps, &ls);
         for _ in 0..args.len() {
             ct = match &ct.k {
                 K::Pi(_, b) => b.clone(),

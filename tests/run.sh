@@ -79,6 +79,9 @@ tamper 's/"in":6,"str":{"pre":0,"str":"u"}/"in":6,"str":{"pre":0,"str":"uu"}/' "
 tamper 's/"app":{"arg":1,"fn"/"app":{"arg":01,"fn"/' "number with a leading zero"
 tamper 's/"app":{"arg":1,"fn"/"app":{"arg":4294967297,"fn"/' "term index past 32 bits"
 tamper 's/"sort":1}/"sort":4294967297}/' "level index past 32 bits"
+# a numeric name component past 64 bits is a name like any other
+sed 's/"num":{"i":1007480251,/"num":{"i":18446744073709551617,/' "$tmp/feat.ndjson" >"$tmp/big.ndjson"
+check ok "export/feat (name component past 64 bits)" "$lll" export "$tmp/big.ndjson"
 # unsafe declarations (export/Unsafe.lean): accepted as unsafe; as safe ones, not (self-reference, negative occurrence)
 gzip -dc export/unsafe.ndjson.gz >"$tmp/feat.ndjson"
 check ok "export/unsafe" "$lll" export "$tmp/feat.ndjson"

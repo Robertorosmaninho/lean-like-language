@@ -97,5 +97,33 @@ for f in arena/good/*.ndjson.gz arena/bad/*.ndjson.gz; do
   check $want "$f" "$lll" export "$tmp/arena.ndjson"
   same "$f" "$tmp/arena.ndjson"
 done
+
+# .olean files (tests/olean/Fix.lean says how Fix.olean.gz is made, with Lean 4.37.1): every constant must check, and
+# each damaged copy must be an error (never a crash).
+gzip -dc olean/Fix.olean.gz >"$tmp/Fix.olean"
+for j in 1 3; do
+  got=$("$lll" olean "$tmp/Fix.olean" -j $j 2>&1)
+  [ "$got" = "ok: 140 declarations checked" ] || { echo "FAILED (-j $j): olean/Fix ($got)"; fail=1; }
+done
+check error "olean: unknown module" env LEAN_PATH="$tmp" "$lll" olean Nope.Fix
+damage() { # description: copies Fix.olean to bad.olean, then runs the remaining command on it
+  local what=$1; shift
+  cp "$tmp/Fix.olean" "$tmp/bad.olean"
+  "$@"
+  check error "olean/Fix ($what)" "$lll" olean "$tmp/bad.olean"
+}
+poke() { printf "$2" | dd of="$tmp/bad.olean" bs=1 seek="$1" conv=notrunc 2>/dev/null; } # offset, byte
+damage "2^64 read as 2^65" poke 85792 '\002'
+damage "not an .olean" poke 0 'x'
+damage "unknown version" poke 5 '\011'
+damage "data past the end of the file" poke 95 '\001'
+cut_at() { head -c "$1" "$tmp/Fix.olean" >"$tmp/bad.olean"; }
+for n in 50 4096 85800 237786; do damage "cut at $n bytes" cut_at $n; done
+# The .olean files of a Lean toolchain, when there is one: Init.Prelude, a module of the module system (three parts).
+if lib=$(lean --print-libdir 2>/dev/null) && [ -f "$lib/Init/Prelude.olean" ]; then
+  check ok "olean: Init.Prelude ($lib)" env LEAN_PATH="$lib" "$lll" olean Init.Prelude
+else
+  echo "skipped: olean Init.Prelude (no Lean toolchain on PATH)"
+fi
 [ $fail = 0 ] && echo "all tests passed"
 exit $fail

@@ -9,7 +9,8 @@ fail=0
 rustfmt --check --edition 2021 src/main.rs || { echo "run: rustfmt --edition 2021 src/main.rs"; fail=1; }
 # Lints we do not follow: they would make the kernel's loops and tables harder to read, not more correct.
 allow="while_let_loop type_complexity wrong_self_convention comparison_chain explicit_counter_loop map_entry
-  only_used_in_recursion mem_replace_with_default match_like_matches_macro"
+  only_used_in_recursion mem_replace_with_default match_like_matches_macro
+  manual_is_multiple_of chunks_exact_to_as_chunks"  # these two ask for APIs newer than Rust 1.85 and Rattle's std
 # shellcheck disable=SC2046
 clippy-driver --edition 2021 src/main.rs -o "${TMPDIR:-/tmp}/lll-clippy.$$" -F unsafe_code -D warnings \
   $(printf -- '-A clippy::%s ' $allow) || fail=1

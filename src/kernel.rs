@@ -1570,12 +1570,17 @@ impl Env {
         (ty, val)
     }
 
+    // A term for a message, cut after a few thousand nodes: a shared term (a DAG) can be exponentially large as text.
     pub fn show(&self, e: &E) -> String {
         let mut names: Vec<String> = Vec::new();
-        self.show_core(e, &mut names, 0)
+        self.show_core(e, &mut names, 0, &mut 4000)
     }
 
-    fn show_core(&self, e: &E, names: &mut Vec<String>, prec: u32) -> String {
+    fn show_core(&self, e: &E, names: &mut Vec<String>, prec: u32, budget: &mut u32) -> String {
+        if *budget == 0 {
+            return "…".to_string();
+        }
+        *budget -= 1;
         let s = match &e.k {
             K::BVar(i) => {
                 let i = *i as usize;
@@ -1611,10 +1616,10 @@ impl Env {
             }
             K::App(_, _) => {
                 let (f, args) = spine(e);
-                let mut s = self.show_core(&f, names, 2);
+                let mut s = self.show_core(&f, names, 2, budget);
                 for a in &args {
                     s.push(' ');
-                    s.push_str(self.show_core(a, names, 2).as_str());
+                    s.push_str(self.show_core(a, names, 2, budget).as_str());
                 }
                 if prec >= 2 {
                     return format!("({})", s);
@@ -1623,17 +1628,17 @@ impl Env {
             }
             K::Lam(t, b) => {
                 let n = format!("x{}", names.len());
-                let ts = self.show_core(t, names, 0);
+                let ts = self.show_core(t, names, 0, budget);
                 names.push(n.clone());
-                let bs = self.show_core(b, names, 0);
+                let bs = self.show_core(b, names, 0, budget);
                 names.pop();
                 format!("fun ({} : {}) => {}", n, ts, bs)
             }
             K::Pi(t, b) => {
                 let n = format!("x{}", names.len());
-                let ts = self.show_core(t, names, 1);
+                let ts = self.show_core(t, names, 1, budget);
                 names.push(n.clone());
-                let bs = self.show_core(b, names, 0);
+                let bs = self.show_core(b, names, 0, budget);
                 names.pop();
                 if b.lbr() == 0 {
                     format!("{} → {}", ts, bs)
@@ -1644,10 +1649,10 @@ impl Env {
             K::Let(lx) => {
                 let (t, v, b) = (&lx.0, &lx.1, &lx.2);
                 let n = format!("x{}", names.len());
-                let ts = self.show_core(t, names, 0);
-                let vs = self.show_core(v, names, 0);
+                let ts = self.show_core(t, names, 0, budget);
+                let vs = self.show_core(v, names, 0, budget);
                 names.push(n.clone());
-                let bs = self.show_core(b, names, 0);
+                let bs = self.show_core(b, names, 0, budget);
                 names.pop();
                 format!("let {} : {} := {}; {}", n, ts, vs, bs)
             }
@@ -1661,7 +1666,7 @@ impl Env {
                 x.push('"');
                 return x;
             }
-            K::Proj(_, i, x) => return format!("{}.{}", self.show_core(x, names, 2), i + 1),
+            K::Proj(_, i, x) => return format!("{}.{}", self.show_core(x, names, 2, budget), i + 1),
         };
         if prec >= 1 {
             format!("({})", s)

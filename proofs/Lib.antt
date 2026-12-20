@@ -1,0 +1,60 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The proofs of lll's contracts. The default tactic tries every goal that has no proof here.
+
+from RattleGenerated.Prelude use ThisTarget
+mod proofs ⦃this_target : ThisTarget⦄ where
+
+pub mod Limbs
+
+pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
+
+from Rattle.lll.crate.needs use limbs-add_long-loop-i-preserved-goal, limbs-add_long-returns-goal
+from Rattle.lll.crate.proofs.Limbs use preserve, value-snoc, value-take-elem
+from native.Bool use leb-eq-true_iff, leb-eq-false_iff
+from Rattle.lll.specs use value
+from native.List use length, length-append, take, take_of_length-le
+from Prim.Native.Nat use suc, ◌+◌, ◌*◌, ◌^◌, ◌≤◌
+from std.Logic use inl, inr
+from std.Path use ◌≡◌, refl
+
+-- The loop of `add_long` keeps its invariant: limb i of each side, and the carry, move to `out`.
+pub limbs-add_long-loop-i-preserved {𝓁} : limbs-add_long-loop-i-preserved-goal {𝓁}
+limbs-add_long-loop-i-preserved known =
+  let I = known.loop-i.invariant in
+  let i = known.loop-i.i in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let x = known.element-a.value in
+  let y = known.if-i-len.y in
+  let next : known.i.result ≡ suc i = omega in
+  let va = value-take-elem a i x known.element-a.is in
+  let vb : value (take (suc i) b) ≡ value (take i b) + y * 2 ^ (64 * i) =
+    elim known.if-i-len.branch [
+      inl way ↦ rw way.y-is (value-take-elem b i way.element-b.value way.element-b.is)
+    | inr way ↦
+        let h : length b ≤ i = omega (way.if-i-len.is, known.len-3.ensures.value) in
+        let h' : length b ≤ suc i = omega h in
+        rw (take_of_length-le b h', take_of_length-le b h, way.y-is) omega ] in
+  ( omega
+  , I.1
+  , rw (next, known.push.ensures.value, length-append) omega
+  , rw (next, known.push.ensures.value)
+      (preserve a b known.loop-i.out i x y known.overflowing_add-s2.result.0 _ _ I.3 I.2 va vb (grind (leb-eq-true_iff, leb-eq-false_iff))) )
+
+pub limbs-add_long-returns {𝓁} : limbs-add_long-returns-goal {𝓁}
+-- After the loop, `out` and the carry hold all of a + b.
+limbs-add_long-returns known =
+  let I = known.loop-i.invariant in
+  let i = known.loop-i.i in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let ha : length a ≤ i = omega (known.loop-i-test.is, known.len-2.ensures.value) in
+  let hb : length b ≤ i = omega (ha, I.1) in
+  let inv = rw (take_of_length-le a ha, take_of_length-le b hb) at (I.3) in
+  elim known.if-carry.branch [
+    inl way ↦
+      rw (way.out-is, way.push-then-carry.ensures.value, value-snoc known.loop-i.out 1, I.2)
+        (omega (rw way.if-carry.is at inv))
+  | inr way ↦ rw way.out-is (omega (rw way.if-carry.is at inv)) ]

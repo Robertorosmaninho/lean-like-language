@@ -1,0 +1,24 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The invariants and measures of the loops in contracted code.
+
+from RattleGenerated.Prelude use ThisTarget
+mod invariants ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lll.crate.given use limbs-add_long-given
+from Rattle.lll.specs use value
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌
+from native.List use length, take
+from std.Bool use cond
+from std.Path use ◌≡◌
+
+-- After i limbs, `out` and the carry hold the sum of a's and b's limbs below place i.
+abbrev pub limbs-add_long {𝓁} : limbs-add_long-given {𝓁, _}
+limbs-add_long = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.a.now) × (length now.args.b.now ≤ length now.args.a.now) × (length now.out ≡ now.i)
+    × (value now.out + cond now.carry 1 0 * 2 ^ (64 * now.i)
+       ≡ value (take now.i now.args.a.now) + value (take now.i now.args.b.now));
+  loop-i-measure = λ now. length now.args.a - now.i;
+}

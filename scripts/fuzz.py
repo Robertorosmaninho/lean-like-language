@@ -163,8 +163,8 @@ def one(n):
     m, damage = mutate(lines, names, r)
     # ASCII with escapes: a seed may hold a lone surrogate, which only an escape can write
     text = ''.join(json.dumps(l, separators=(',', ':')) + '\n' for l in m)
-    if damage and text:
-        k = r.randrange(len(text))
+    if damage and text.count('\n') > 1:
+        k = r.randrange(text.find('\n') + 1, len(text))  # not in the meta line
         text = text[:k] + r.choice(['', '{', '}', '"', ',', '9' * 30, '\\u0000']) + text[k + 1:]
     f = os.path.join(out, 'tmp', '%d.ndjson' % n)
     with open(f, 'w', encoding='utf-8') as fh:

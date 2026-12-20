@@ -12,6 +12,7 @@
 
 ## Checklist
 
-- [ ] `tests/run.sh` passes
+- [ ] Targets `development`
+- [ ] `tests/run.sh` and `scripts/lint.sh` pass
 - [ ] New behavior has a passing test and, where it applies, a test that must be rejected
 - [ ] No external crates and no `unsafe` (the code must stay buildable by Rattle)

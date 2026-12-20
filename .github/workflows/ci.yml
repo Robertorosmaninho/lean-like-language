@@ -5,10 +5,29 @@ name: CI
 
 on:
   push:
-    branches: [main]
+    branches: [main, development]
   pull_request:
+  schedule:
+    - cron: "0 6 * * 1" # weekly: the Lean Kernel Arena gains tests over time
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
 
 jobs:
+  style:
+    name: Style
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup component add rustfmt clippy
+      - name: rustfmt, clippy, no unsafe, license headers
+        run: scripts/lint.sh
+
   test:
     name: Tests (${{ matrix.os }})
     strategy:
@@ -23,7 +42,58 @@ jobs:
           if [ "$RUNNER_OS" = Linux ]; then sudo apt-get update && sudo apt-get install -y libgmp-dev; else brew install gmp; fi
       - name: Build
         run: rustc --edition 2021 -O src/main.rs -o lll
+      - name: Unit tests
+        run: rustc --edition 2021 -O --test src/main.rs -o lll-unit && ./lll-unit
       - name: Tests
         run: tests/run.sh "$PWD/lll"
-      - name: Tests with sanitizers
+      - name: Tests with sanitizers on the native code
         run: LLL_TEST_CFLAGS="-fsanitize=address,undefined" tests/run.sh "$PWD/lll"
+      - name: Tests with overflow checks and debug assertions
+        if: runner.os == 'Linux'
+        run: |
+          rustc --edition 2021 -O -C overflow-checks=on -C debug-assertions=on src/main.rs -o lll-checked
+          tests/run.sh "$PWD/lll-checked"
+
+  arena:
+    name: Lean Kernel Arena (all tests)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        run: rustc --edition 2021 -O src/main.rs -o lll
+      - name: Every good test accepted, every bad test rejected
+        run: ARENA_JOBS=4 scripts/arena.sh lll # fetches the latest tests
+
+  perf:
+    name: Performance against the base branch
+    if: github.event_name == 'pull_request'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - name: Install valgrind
+        run: sudo apt-get update && sudo apt-get install -y valgrind time
+      - name: Build the pull request and its base
+        run: |
+          rustc --edition 2021 -O src/main.rs -o "$RUNNER_TEMP/lll-head"
+          git worktree add "$RUNNER_TEMP/base" "${{ github.event.pull_request.base.sha }}"
+          rustc --edition 2021 -O "$RUNNER_TEMP/base/src/main.rs" -o "$RUNNER_TEMP/lll-base"
+      - name: Fetch the arena
+        run: |
+          mkdir "$RUNNER_TEMP/arena" && curl -fsSL https://arena.lean-lang.org/lean-arena-tests.tar.gz | tar xz -C "$RUNNER_TEMP/arena"
+          echo "ARENA=$(dirname "$(find "$RUNNER_TEMP/arena" -type d -name good | head -1)")" >> "$GITHUB_ENV"
+      - name: Measure
+        run: |
+          scripts/bench.sh "$RUNNER_TEMP/lll-base" "$ARENA" > base.tsv
+          scripts/bench.sh "$RUNNER_TEMP/lll-head" "$ARENA" > head.tsv
+      - name: Compare (label the pull request `perf-regression-ok` to accept a measured regression)
+        env:
+          ALLOW: ${{ contains(github.event.pull_request.labels.*.name, 'perf-regression-ok') }}
+        run: |
+          set +e
+          { echo "## Performance against ${{ github.event.pull_request.base.ref }}"; echo
+            echo "Instructions counted by valgrind (deterministic); ❌ marks a regression, 🚀 a gain of more than 1 %."; echo
+            scripts/bench-compare.sh base.tsv head.tsv; } | tee -a "$GITHUB_STEP_SUMMARY"
+          status=${PIPESTATUS[0]}
+          [ "$status" = 0 ] || [ "$ALLOW" = true ]

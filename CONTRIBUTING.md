@@ -1,13 +1,16 @@
 # Contributing to lll
 
-Thanks for helping! lll aims to be a faster Lean 4 checker that never accepts a false proof, so changes are judged
-on three things, in this order: **soundness**, **speed**, and **fairness of the comparison with Lean**.
+Thanks for helping! lll is an independent kernel for Lean 4 that aims to be faster than Lean's own and never accept
+a false proof, so changes are judged on three things, in this order: **soundness**, **speed**, and **fairness of the
+comparison with Lean**.
 
 ## Getting started
 
 ```sh
 rustc --edition 2021 -O src/main.rs -o lll   # quick build with stock Rust
 tests/run.sh "$PWD/lll"                      # must print "all tests passed"
+scripts/lint.sh                              # rustfmt, clippy, no unsafe, license headers
+scripts/arena.sh "$PWD/lll"                  # all of the Lean Kernel Arena (downloads its tests)
 ```
 
 The C tests need GMP (`libgmp-dev` on Debian/Ubuntu, `brew install gmp` on macOS). The proved build
@@ -26,12 +29,28 @@ The C tests need GMP (`libgmp-dev` on Debian/Ubuntu, `brew install gmp` on macOS
   `unsafe`.
 - **Small, focused commits** with messages that say what changed and why.
 
-## Pull requests
+## Branches and pull requests
 
-1. Fork, create a branch, make your change.
-2. Run `tests/run.sh` (and, if you touched the runtime or codegen, also with
+- `development` is where work lands; `main` holds releases and moves only by a pull request from `development`.
+- Both are protected: changes arrive only through pull requests, which need the CI to pass and the approval of the
+  maintainer (see [CODEOWNERS](.github/CODEOWNERS)).
+
+1. Fork, branch off `development`, make your change.
+2. Run `tests/run.sh` and `scripts/lint.sh` (and, if you touched the runtime or codegen, `tests/run.sh` with
    `LLL_TEST_CFLAGS="-fsanitize=address,undefined"`).
-3. Open the pull request and fill in the template.
+3. Open the pull request against `development` and fill in the template.
+
+### What the CI checks
+
+| Job | What must hold |
+|---|---|
+| Style | `scripts/lint.sh`: rustfmt, clippy with warnings as errors, no `unsafe`, license headers |
+| Tests (Linux, macOS) | unit tests; `tests/run.sh`; again with sanitizers on the generated C; again with overflow checks |
+| Lean Kernel Arena | every test of the latest [arena](https://arena.lean-lang.org) gets the expected verdict |
+| Performance | `scripts/bench.sh` on the pull request and its base: no case may run 1 % more instructions (counted by valgrind, so the result does not depend on the machine's load) or take 10 % more memory |
+
+A regression the change needs (a soundness fix, say) is accepted by labeling the pull request
+`perf-regression-ok` and explaining it in the description.
 
 ## Reporting a soundness bug
 

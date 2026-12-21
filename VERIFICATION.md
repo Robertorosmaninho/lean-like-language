@@ -89,6 +89,7 @@ The speed comparisons in [BENCHMARKS.md](BENCHMARKS.md) are only fair if lll doe
 | Where | Lean | lll |
 |---|---|---|
 | A prelude whose `Nat.add` is not addition (arena `bad-prelude/nat-add-native`) | accepts: computes `Nat.add` by name | rejects: it certifies the definition before computing with it |
+| Literals in a prelude whose `Nat` or `String` is not the standard type (arena `bad-prelude/*-lit`) | accepts: trusts the prelude | rejects: before the first literal of each kind, checks that `Nat`, `String`, `ByteArray`, `List` and the constants literals unfold to have Lean's shapes |
 | `Bool` renamed consistently, with `Nat.beq` used | rejects: its `Nat.beq` produces `Bool.true` by name | accepts, as the environment is well-typed |
 | A `Nat` operation that is not the standard definition | computes by name | unfolds the definition, which can take very long |
 | `unsafe` and `partial` declarations | `leanchecker` skips them | checks them, in unsafe mode |

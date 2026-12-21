@@ -41,6 +41,8 @@ use syntax::Parser;
 fn load_prelude() -> Result<kernel::Env, String> {
     let mut env = kernel::Env::new();
     env.trusted = true;
+    // lll's own prelude is part of lll: its `String` is an axiom, and its literals are taken as they are
+    env.lits_ok.set(kernel::LIT_NAT | kernel::LIT_BYTES | kernel::LIT_STR);
     let r = kparse::load(&mut env, prelude::PRELUDE);
     env.trusted = false;
     r?;

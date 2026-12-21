@@ -8,6 +8,8 @@ before passing the whole arena:
   elimination), checked rather than derived; Quot, unit-like types, byte arrays, eta for recursors.
 - `nat-add-native`: a prelude whose `Nat.add` is not addition, which the kernel must not compute natively.
 - `nat-pow-huge`: `2 ^ 2^64 = 0`, which the kernel refuses to compute and so rejects.
+- `nat-*-lit`, `str-*-lit`: literals typed in a prelude whose `Nat` or `String` is not the standard one (no
+  constructors, swapped ones, a nullary one), two of them ending in a proof of `False`.
 - `nested-index-type-param`: a nested inductive whose container's indices range over the block.
 - `names-same-spelling`: `«a.b»` and `a.b` are different names.
 - `proj-app-lazy-delta`: took minutes while structural hashes of long chains collided.

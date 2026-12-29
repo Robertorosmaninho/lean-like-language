@@ -13,6 +13,8 @@ before passing the whole arena:
 - `nested-index-type-param`: a nested inductive whose container's indices range over the block.
 - `names-same-spelling`: `«a.b»` and `a.b` are different names.
 - `proj-app-lazy-delta`: took minutes while structural hashes of long chains collided.
+- `level-max-imax`: did not finish while each parameter under an `imax` was split into zero and nonzero.
+- `shared-type-nested`: did not finish while a type of 2^60 leaves and 60 distinct subterms was walked as a tree.
 - `let-fold`: checked the body of a `let` with its value substituted, so arithmetic on the variable evaluated it.
 
 And `152`/`155`, `ByteArray.getAsNat!` past the end (0), which the kernel computes natively since Lean 4.38.

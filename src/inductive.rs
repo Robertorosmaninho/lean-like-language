@@ -15,6 +15,7 @@
 // block is processed; the auxiliary recursors end up right after the block's own recursors.
 
 use crate::kernel::*;
+use std::collections::HashSet;
 use std::rc::Rc;
 
 // `outParam T`, `semiOutParam T`, `optParam T d`, `autoParam T s` ~> T (Lean's `consumeTypeAnnotations`)
@@ -39,17 +40,7 @@ fn consume_annotations(env: &Env, e: &E) -> E {
 }
 
 fn mentions_in(e: &E, ids: &[u32]) -> bool {
-    match &e.k {
-        K::Const(c, _) => ids.contains(c),
-        K::App(f, a) => mentions_in(f, ids) || mentions_in(a, ids),
-        K::Lam(t, b) | K::Pi(t, b) => mentions_in(t, ids) || mentions_in(b, ids),
-        K::Let(lx) => {
-            let (t, v, b) = (&lx.0, &lx.1, &lx.2);
-            mentions_in(t, ids) || mentions_in(v, ids) || mentions_in(b, ids)
-        }
-        K::Proj(_, _, x) => mentions_in(x, ids),
-        _ => false,
-    }
+    any_subterm(e, &|k| matches!(k, K::Const(c, _) if ids.contains(c)))
 }
 
 fn param_levels(n: usize) -> Rc<Vec<Level>> {
@@ -63,7 +54,17 @@ fn param_levels(n: usize) -> Rc<Vec<Level>> {
 }
 
 // Every occurrence of a type of the block is applied to the block's universes and parameters (check_uniform_ind_occs).
-fn check_uniform(e: &E, off: u32, ids: &[u32], nparams: usize, nl: usize) -> Result<(), String> {
+fn check_uniform(
+    e: &E,
+    off: u32,
+    ids: &[u32],
+    nparams: usize,
+    nl: usize,
+    seen: &mut HashSet<(usize, u32)>, // the shared nodes already checked, by binder depth
+) -> Result<(), String> {
+    if shared(e) && !seen.insert((Rc::as_ptr(e) as usize, off)) {
+        return Ok(());
+    }
     match &e.k {
         K::App(_, _) | K::Const(_, _) => {
             let (h, args) = spine(e);
@@ -71,8 +72,8 @@ fn check_uniform(e: &E, off: u32, ids: &[u32], nparams: usize, nl: usize) -> Res
                 if ids.contains(c) {
                     if args.len() > nparams {
                         if let K::App(f, a) = &e.k {
-                            check_uniform(f, off, ids, nparams, nl)?;
-                            check_uniform(a, off, ids, nparams, nl)?;
+                            check_uniform(f, off, ids, nparams, nl, seen)?;
+                            check_uniform(a, off, ids, nparams, nl, seen)?;
                         }
                         return Ok(());
                     }
@@ -98,22 +99,22 @@ fn check_uniform(e: &E, off: u32, ids: &[u32], nparams: usize, nl: usize) -> Res
                 }
             }
             if let K::App(f, a) = &e.k {
-                check_uniform(f, off, ids, nparams, nl)?;
-                check_uniform(a, off, ids, nparams, nl)?;
+                check_uniform(f, off, ids, nparams, nl, seen)?;
+                check_uniform(a, off, ids, nparams, nl, seen)?;
             }
             Ok(())
         }
         K::Lam(t, b) | K::Pi(t, b) => {
-            check_uniform(t, off, ids, nparams, nl)?;
-            check_uniform(b, off + 1, ids, nparams, nl)
+            check_uniform(t, off, ids, nparams, nl, seen)?;
+            check_uniform(b, off + 1, ids, nparams, nl, seen)
         }
         K::Let(lx) => {
             let (t, v, b) = (&lx.0, &lx.1, &lx.2);
-            check_uniform(t, off, ids, nparams, nl)?;
-            check_uniform(v, off, ids, nparams, nl)?;
-            check_uniform(b, off + 1, ids, nparams, nl)
+            check_uniform(t, off, ids, nparams, nl, seen)?;
+            check_uniform(v, off, ids, nparams, nl, seen)?;
+            check_uniform(b, off + 1, ids, nparams, nl, seen)
         }
-        K::Proj(_, _, x) => check_uniform(x, off, ids, nparams, nl),
+        K::Proj(_, _, x) => check_uniform(x, off, ids, nparams, nl, seen),
         _ => Ok(()),
     }
 }
@@ -227,27 +228,38 @@ impl Block {
     // ------------------------------------------------------------------------- nested occurrences
 
     // `I Ds is` with I an existing inductive whose parameters Ds mention a type of the block ~> `Iaux As is`.
-    fn replace_nested(&mut self, env: &mut Env, as_: &[E], e: &E) -> Result<E, String> {
+    fn replace_nested(&mut self, env: &mut Env, as_: &[E], e: &E, cache: &mut SCache) -> Result<E, String> {
+        let key = (Rc::as_ptr(e) as usize, 0);
+        let sh = shared(e);
+        if sh {
+            if let Some(r) = cache.get(&key) {
+                return Ok(r.clone());
+            }
+        }
         if let K::App(_, _) = &e.k {
             if let Some(r) = self.replace_if_nested(env, as_, e)? {
                 return Ok(r);
             }
         }
-        Ok(match &e.k {
-            K::App(f, a) => mk_app(self.replace_nested(env, as_, f)?, self.replace_nested(env, as_, a)?),
-            K::Lam(t, b) => mk_lam(self.replace_nested(env, as_, t)?, self.replace_nested(env, as_, b)?),
-            K::Pi(t, b) => mk_pi(self.replace_nested(env, as_, t)?, self.replace_nested(env, as_, b)?),
+        let r = match &e.k {
+            K::App(f, a) => mk_app(self.replace_nested(env, as_, f, cache)?, self.replace_nested(env, as_, a, cache)?),
+            K::Lam(t, b) => mk_lam(self.replace_nested(env, as_, t, cache)?, self.replace_nested(env, as_, b, cache)?),
+            K::Pi(t, b) => mk_pi(self.replace_nested(env, as_, t, cache)?, self.replace_nested(env, as_, b, cache)?),
             K::Let(lx) => {
                 let (t, v, b) = (&lx.0, &lx.1, &lx.2);
                 mk_let(
-                    self.replace_nested(env, as_, t)?,
-                    self.replace_nested(env, as_, v)?,
-                    self.replace_nested(env, as_, b)?,
+                    self.replace_nested(env, as_, t, cache)?,
+                    self.replace_nested(env, as_, v, cache)?,
+                    self.replace_nested(env, as_, b, cache)?,
                 )
             }
-            K::Proj(s, i, x) => mk_proj(*s, *i, self.replace_nested(env, as_, x)?),
+            K::Proj(s, i, x) => mk_proj(*s, *i, self.replace_nested(env, as_, x, cache)?),
             _ => e.clone(),
-        })
+        };
+        if sh {
+            cache.insert(key, r.clone());
+        }
+        Ok(r)
     }
 
     fn eparam_exprs(&self) -> Vec<E> {
@@ -415,7 +427,7 @@ impl Block {
                     as_.push(a);
                     i += 1;
                 }
-                let nt = self.replace_nested(env, &as_, &t)?;
+                let nt = self.replace_nested(env, &as_, &t, &mut SCache::default())?;
                 self.ctor_tys[q][c] = self.mk_pi(&as_, &nt);
                 c += 1;
             }
@@ -441,7 +453,7 @@ impl Block {
             as_.push(a);
             i += 1;
         }
-        let r = self.restore_core(env, &t, &as_, rec_map, ls)?;
+        let r = self.restore_core(env, &t, &as_, rec_map, ls, &mut SCache::default())?;
         Ok(if pi { self.mk_pi(&as_, &r) } else { self.mk_lam(&as_, &r) })
     }
 
@@ -451,7 +463,22 @@ impl Block {
         instantiate(&abstract_fvars(&n, p), as_)
     }
 
-    fn restore_core(&self, env: &Env, e: &E, as_: &[E], rec_map: &[(u32, u32)], ls: &[Level]) -> Result<E, String> {
+    fn restore_core(
+        &self,
+        env: &Env,
+        e: &E,
+        as_: &[E],
+        rec_map: &[(u32, u32)],
+        ls: &[Level],
+        cache: &mut SCache,
+    ) -> Result<E, String> {
+        let key = (Rc::as_ptr(e) as usize, 0);
+        let sh = shared(e);
+        if sh {
+            if let Some(r) = cache.get(&key) {
+                return Ok(r.clone());
+            }
+        }
         if let K::Const(c, lv) = &e.k {
             for (from, to) in rec_map {
                 if *from == *c {
@@ -471,7 +498,7 @@ impl Block {
                         let n = self.nested_at(&a.nested, as_, ls);
                         let mut rest = Vec::new();
                         for x in &args[self.nparams..] {
-                            rest.push(self.restore_core(env, x, as_, rec_map, ls)?);
+                            rest.push(self.restore_core(env, x, as_, rec_map, ls, cache)?);
                         }
                         return Ok(mk_app_n(&n, &rest));
                     }
@@ -504,34 +531,41 @@ impl Block {
                         };
                         let mut r = mk_app_n(&mk_const(*orig, ilv), &iargs);
                         for x in &args[self.nparams..] {
-                            r = mk_app(r, self.restore_core(env, x, as_, rec_map, ls)?);
+                            r = mk_app(r, self.restore_core(env, x, as_, rec_map, ls, cache)?);
                         }
                         return Ok(r);
                     }
                 }
             }
         }
-        Ok(match &e.k {
-            K::App(f, a) => {
-                mk_app(self.restore_core(env, f, as_, rec_map, ls)?, self.restore_core(env, a, as_, rec_map, ls)?)
-            }
-            K::Lam(t, b) => {
-                mk_lam(self.restore_core(env, t, as_, rec_map, ls)?, self.restore_core(env, b, as_, rec_map, ls)?)
-            }
-            K::Pi(t, b) => {
-                mk_pi(self.restore_core(env, t, as_, rec_map, ls)?, self.restore_core(env, b, as_, rec_map, ls)?)
-            }
+        let r = match &e.k {
+            K::App(f, a) => mk_app(
+                self.restore_core(env, f, as_, rec_map, ls, cache)?,
+                self.restore_core(env, a, as_, rec_map, ls, cache)?,
+            ),
+            K::Lam(t, b) => mk_lam(
+                self.restore_core(env, t, as_, rec_map, ls, cache)?,
+                self.restore_core(env, b, as_, rec_map, ls, cache)?,
+            ),
+            K::Pi(t, b) => mk_pi(
+                self.restore_core(env, t, as_, rec_map, ls, cache)?,
+                self.restore_core(env, b, as_, rec_map, ls, cache)?,
+            ),
             K::Let(lx) => {
                 let (t, v, b) = (&lx.0, &lx.1, &lx.2);
                 mk_let(
-                    self.restore_core(env, t, as_, rec_map, ls)?,
-                    self.restore_core(env, v, as_, rec_map, ls)?,
-                    self.restore_core(env, b, as_, rec_map, ls)?,
+                    self.restore_core(env, t, as_, rec_map, ls, cache)?,
+                    self.restore_core(env, v, as_, rec_map, ls, cache)?,
+                    self.restore_core(env, b, as_, rec_map, ls, cache)?,
                 )
             }
-            K::Proj(s, i, x) => mk_proj(*s, *i, self.restore_core(env, x, as_, rec_map, ls)?),
+            K::Proj(s, i, x) => mk_proj(*s, *i, self.restore_core(env, x, as_, rec_map, ls, cache)?),
             _ => e.clone(),
-        })
+        };
+        if sh {
+            cache.insert(key, r.clone());
+        }
+        Ok(r)
     }
 
     // ------------------------------------------------------------------------- the mutual block
@@ -1325,7 +1359,7 @@ impl Env {
                 if mentions_from(c, first_ctor) {
                     return Err("a constructor refers to a constructor or recursor of its own block".to_string());
                 }
-                check_uniform(c, 0, &ind_ids, nparams, nl)?;
+                check_uniform(c, 0, &ind_ids, nparams, nl, &mut HashSet::new())?;
             }
         }
         let mut b = Block {

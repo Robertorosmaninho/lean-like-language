@@ -7,7 +7,7 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.lll.crate.given use
-    limbs-add_long-given, limbs-cmp_limbs-given
+    limbs-add_long-given, limbs-cmp_limbs-given, limbs-sub_in_place-given
 from Rattle.lll.specs use value
 from Rattle.lll.crate.proofs.Limbs use Limbs
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌%◌, ◌<◌, ◌≤◌
@@ -33,4 +33,14 @@ limbs-cmp_limbs = record {
     (now.i ≤ length now.args.a.now) × (length now.args.a.now ≡ length now.args.b.now)
     × (value (drop now.i now.args.a.now) ≡ value (drop now.i now.args.b.now));
   loop-i-measure = λ now. now.i;
+}
+
+-- After i limbs, a's number plus b's limbs below place i is a's number at the start, plus the borrow at place i.
+abbrev pub limbs-sub_in_place {𝓁} : limbs-sub_in_place-given {𝓁, _}
+limbs-sub_in_place = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.a.old) × (length now.a.old ≡ length now.args.a.old) × Limbs now.a.old
+    × (value now.a.old + value (take now.i now.args.b.now)
+       ≡ value now.args.a.old + cond now.borrow 1 0 * 2 ^ (64 * now.i));
+  loop-i-measure = λ now. length now.a - now.i;
 }

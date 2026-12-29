@@ -46,3 +46,17 @@ pub fn cmp_limbs(a: &[u64], b: &[u64]) -> i32 {
     }
     0
 }
+
+// a -= b, when a's number is at least b's (so that b's limbs past a's length are zero).
+pub fn sub_in_place(a: &mut [u64], b: &[u64]) {
+    let mut borrow = false;
+    let mut i = 0;
+    while i < a.len() && (i < b.len() || borrow) {
+        let y = if i < b.len() { b[i] } else { 0 };
+        let (d1, b1) = a[i].overflowing_sub(y);
+        let (d2, b2) = d1.overflowing_sub(borrow as u64);
+        a[i] = d2;
+        borrow = b1 || b2;
+        i += 1;
+    }
+}

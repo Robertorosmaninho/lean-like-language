@@ -1,0 +1,72 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The proofs for `sub_in_place`: each step subtracts one limb with borrow, as `sub-step` says.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Sub ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lll.crate.needs use limbs-sub_in_place-loop-i-preserved-goal, limbs-sub_in_place-returns-goal
+from Rattle.lll.crate.proofs.Limbs use limbs-set, sbb, sub-done, sub-step, value-take-elem
+from Rattle.lll.specs use value
+from native.Bool use ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use length, length-set, set, take, take_of_length-le
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from std.Path use refl, ◌≡◌
+
+pub cond-le : (c : Bool) → cond c 1 0 ≤ 1
+cond-le true = omega
+cond-le false = omega
+
+pub limbs-sub_in_place-loop-i-preserved {𝓁} : limbs-sub_in_place-loop-i-preserved-goal {𝓁}
+limbs-sub_in_place-loop-i-preserved known =
+  let I = known.loop-i.invariant in
+  let i = known.loop-i.i in
+  let a = known.loop-i.a in
+  let b = known.args.b.now in
+  let x = known.element-a.value in
+  let y = known.if-i-len-then-borrow.y in
+  let c = known.loop-i.borrow in
+  let d1 = known.overflowing_sub-d1.result in
+  let d2 = known.overflowing_sub-d2.result in
+  let next : known.i.result ≡ suc i = omega known.i.is in
+  let vb : value (take (suc i) b) ≡ value (take i b) + y * 2 ^ (64 * i) =
+    elim known.if-i-len-then-borrow.branch [
+      inl way ↦ rw way.y-is (value-take-elem b i way.element-b.value way.element-b.is)
+    | inr way ↦
+        let h : length b ≤ i = omega (way.if-i-len-then-borrow.is, known.len-then-borrow.ensures.value) in
+        let h' : length b ≤ suc i = omega h in
+        rw (take_of_length-le b h', take_of_length-le b h, way.y-is) omega ] in
+  let bb : known.after-if-b1.value ≡ (d1.1 || d2.1) =
+    elim known.after-if-b1.branch [
+      inl way ↦
+        elim way.after-if-b1-then-borrow.branch [
+          inl w ↦ rw (way.value-is, w.if-b1.is) refl
+        | inr w ↦ rw (way.value-is, w.if-b1.is, w.if-b2.is) refl ]
+    | inr way ↦ rw (way.value-is, way.if-b1.is, way.if-b2.is) refl ] in
+  let s = sbb x y c known.ranges-a.value known.ranges-if-i-len-then-borrow.y in
+  let step : d2.0 + y + cond c 1 0 ≡ x + 2 ^ 64 * cond known.after-if-b1.value 1 0 =
+    rw (bb, known.overflowing_sub-d1.ensures.overflow, known.overflowing_sub-d2.ensures.overflow,
+        known.overflowing_sub-d2.ensures.value, known.overflowing_sub-d1.ensures.value) s in
+  ( omega (next, known.if-i-len.is, known.len.ensures.value, known.loop-i.a-keeps_length)
+  , rw (length-set a i d2.0) (I.1)
+  , limbs-set a i d2.0 (I.2) known.overflowing_sub-d2.range-field-0
+  , rw next (sub-step known.args.a.old a b i x y d2.0 (cond c 1 0) (cond known.after-if-b1.value 1 0)
+      known.element-a.is vb step (I.3)) )
+
+pub limbs-sub_in_place-returns {𝓁} : limbs-sub_in_place-returns-goal {𝓁}
+limbs-sub_in_place-returns known le =
+  let I = known.loop-i.invariant in
+  let i = known.loop-i.i in
+  let a0 = known.args.a.old in
+  let b = known.args.b.now in
+  let c = known.loop-i.borrow in
+  let stop : (length a0 ≤ i) ⊎ ((length b ≤ i) × (cond c 1 0 ≡ 0)) =
+    elim known.not-then-i-len.branch [
+      inl way ↦ inl (omega (way.if-i-len.is, known.len.ensures.value, known.loop-i.a-keeps_length))
+    | inr way ↦
+        inr (omega (way.if-i-len-then-i-len.is, way.len-then-i-len.ensures.value), rw way.if-borrow.is refl) ] in
+  rw known.end-a
+    (sub-done a0 known.loop-i.a b i (cond c 1 0) known.ranges.a-items (I.2) (I.1) (I.3) (cond-le c) stop le)

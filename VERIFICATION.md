@@ -107,11 +107,23 @@ definition and then ran out of time.
 - **The type checker's soundness is not proven.** No proof says lll accepts only well-typed terms. The evidence is
   the testing above, and that lll follows the rules of Lean's kernel, which is itself unproven. The
   [lean4lean](https://github.com/digama0/lean4lean) project is working on such a proof for Lean's own kernel.
-- **Big-number addition is proven correct.** `add_limbs` (`src/limbs.rt`), which the kernel uses to add natural
-  numbers past 64 bits, has a contract that Rattle proves for every input: the limbs it returns stand for the sum of
-  the numbers its arguments stand for (`specs/Lib.antt` defines what limbs stand for; the proofs are in `proofs/`).
-  It is the same code as before, at the same speed. rustc reads `src/plain/limbs.rs`, the file without its contract,
+- **Big-number arithmetic on limbs is proven correct.** The limb functions behind the kernel's natural numbers past
+  64 bits are in `src/limbs.rt`, each with a contract that Rattle proves for every input (`specs/Lib.antt` defines
+  `value`, the number little-endian base-2⁶⁴ limbs stand for, and `trimmed`, no zero limb on top):
+  - `add_limbs`: `value result = value a + value b`.
+  - `cmp_limbs`: for trimmed limbs, -1, 0 or 1 as `value a` is below, equal to or above `value b`.
+  - `sub_in_place`: when `value b ≤ value a`, `a` ends holding `value a - value b`.
+  - `mul_limbs` (schoolbook below 32 limbs, Karatsuba above) and `mul_school`: `value result = value a * value b`.
+  - `divmod_limbs` (Knuth's algorithm D) and `divmod_small`: `value a = value q * value b + value r` with
+    `value r < value b`, for trimmed `a` and nonzero trimmed `b`.
+
+  They are the same algorithms as before; the only change to the code is a one-limb check at the start of
+  `divmod_limbs`. The proofs are in `proofs/`. rustc reads `src/plain/limbs.rs`, the file without its contracts,
   which `scripts/plain.py` writes and `scripts/lint.sh` keeps in step.
-- **Next: functional proofs of the riskiest parts, with Rattle's contracts.** The rest of the native arithmetic
-  (subtraction, comparison, multiplication, division), then the decision procedure for universe levels, then
-  freedom from panics.
+- **The `Nat` code around them is not proven.** `src/nat.rs` calls these functions from ordinary Rust, which
+  Rattle checks for memory safety only. The one-word fast paths, the truncation of `a - b` to 0 when `a < b`, the
+  trimming that `cmp_limbs` and `divmod_limbs` count on, and the bitwise operations, shifts and powers are tested,
+  not proven. The same goes for the preconditions of `divmod_small` (`d ≠ 0`) and `shl_bits`
+  (`s < 64`) at the places where `nat.rs` calls them.
+- **Next: functional proofs of the rest, with Rattle's contracts.** The `Nat` operations in `src/nat.rs`, then the
+  decision procedure for universe levels, then freedom from panics.

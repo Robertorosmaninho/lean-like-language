@@ -1,0 +1,492 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The proofs for multiplication: `trim`, `add_shifted`, `mul_school` and `mul_limbs`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Mul ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lll.crate.needs use
+    limbs-add_shifted-in_bounds-acc-goal, limbs-add_shifted-loop-i-preserved-goal,
+    limbs-add_shifted-loop-i-smaller-goal, limbs-add_shifted-overflow_add-i-goal,
+    limbs-add_shifted-overflow_add-shift-goal, limbs-add_shifted-overflow_add-shift-then-carry-goal,
+    limbs-add_shifted-returns-goal, limbs-mul_limbs-add_shifted-2-requires-clause-fits-goal,
+    limbs-mul_limbs-add_shifted-3-requires-clause-fits-goal,
+    limbs-mul_limbs-add_shifted-4-requires-clause-fits-goal,
+    limbs-mul_limbs-add_shifted-requires-clause-fits-goal, limbs-mul_limbs-loop-i-init-goal,
+    limbs-mul_limbs-loop-i-preserved-goal, limbs-mul_limbs-returns-goal,
+    limbs-mul_limbs-returns-then-len-len-goal, limbs-mul_school-loop-i-init-goal,
+    limbs-mul_school-loop-i-preserved-goal, limbs-mul_school-loop-j-preserved-goal,
+    limbs-mul_school-returns-goal, limbs-trim-loop-v-preserved-goal,
+    limbs-trim-returns-clause-trimmed-goal
+from Rattle.lll.crate.proofs.Limbs use
+    adc, drop-zero-suc, kara-fits, piece-add, piece-fits, prod-fits, value-split, get-or-some, limbs-set, limbs-zeros, mac-bounds, school-row, school-skip,
+    school-step, shifted-in, shifted-step, value-take-elem, value-top-zero, value-zero-drop, value-zeros
+from Rattle.lll.specs use value
+from native.Bool use leb, leb-eq-false_iff, leb-eq-true_iff
+from native.List use drop, drop-set_of_lt, length, length-set, replicate, set, take, take_of_length-le
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use Bool, cond, false, true, ◌||◌
+from std.Logic use inl, inr, ◌⊎◌
+from native.Nat use mul_comm, pow-add
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+pub limbs-trim-loop-v-preserved {𝓁} : limbs-trim-loop-v-preserved-goal {𝓁}
+limbs-trim-loop-v-preserved known =
+  let v = known.loop-v.v in
+  let g = rw known.in-Some.is at (known.last.ensures.value) in
+  let h = rw known.deref.ensures.value at (g.1) in
+  let top = get-or-some v (length v - 1) known.in-Some.field-0.now h ∙ known.if-last-eq0.is in
+  rw known.pop.ensures.rest (value-top-zero v top ∙ known.loop-v.invariant)
+
+pub limbs-trim-returns-clause-trimmed {𝓁} : limbs-trim-returns-clause-trimmed-goal {𝓁}
+limbs-trim-returns-clause-trimmed known =
+  let v = known.loop-v.v in
+  rw known.end-v (
+    elim known.not-in-Some.branch [
+      inl way ↦
+        let g = rw way.in-None.is at (known.last.ensures.value) in
+        λ n. absurd (g (omega (n, ap length known.deref.ensures.value)))
+    | inr way ↦
+        let g = rw way.in-Some.is at (known.last.ensures.value) in
+        let h = rw known.deref.ensures.value at (g.1) in
+        λ n. rw (get-or-some v (length v - 1) way.in-Some.field-0.now h) way.if-last-eq0.is ])
+
+-- `add_shifted` writes inside `acc`, by `shifted-in`, on either way into the loop body.
+pub limbs-add_shifted-in_bounds-acc {𝓁} : limbs-add_shifted-in_bounds-acc-goal {𝓁}
+limbs-add_shifted-in_bounds-acc known =
+  shifted-in known.args.acc.old known.loop-i.acc known.args.x.now known.args.shift known.loop-i.i
+    known.loop-i.carry known.requires.trimmed known.requires.fits (known.loop-i.invariant.0)
+    (known.loop-i.invariant.1)
+    (elim known.after-if-i-len-2.branch [
+      inl way ↦ inl (omega (way.if-i-len.is, known.len.ensures.value))
+    | inr way ↦ inr way.if-carry.is ])
+
+pub limbs-add_shifted-overflow_add-shift {𝓁} : limbs-add_shifted-overflow_add-shift-goal {𝓁}
+limbs-add_shifted-overflow_add-shift known =
+  let hin = shifted-in known.args.acc.old known.loop-i.acc known.args.x.now known.args.shift known.loop-i.i
+      known.loop-i.carry known.requires.trimmed known.requires.fits (known.loop-i.invariant.0)
+      (known.loop-i.invariant.1)
+      (elim known.after-if-i-len-2.branch [
+        inl way ↦ inl (omega (way.if-i-len.is, known.len.ensures.value))
+      | inr way ↦ inr way.if-carry.is ]) in
+  omega (hin, known.loop-i.acc-keeps_length, known.ranges.acc-length)
+
+pub limbs-add_shifted-overflow_add-shift-then-carry {𝓁} : limbs-add_shifted-overflow_add-shift-then-carry-goal {𝓁}
+limbs-add_shifted-overflow_add-shift-then-carry known =
+  let hin = shifted-in known.args.acc.old known.loop-i.acc known.args.x.now known.args.shift known.loop-i.i
+      known.loop-i.carry known.requires.trimmed known.requires.fits (known.loop-i.invariant.0)
+      (known.loop-i.invariant.1)
+      (elim known.after-if-i-len-2.branch [
+        inl way ↦ inl (omega (way.if-i-len.is, known.len.ensures.value))
+      | inr way ↦ inr way.if-carry.is ]) in
+  omega (hin, known.loop-i.acc-keeps_length, known.ranges.acc-length)
+
+pub limbs-add_shifted-overflow_add-i {𝓁} : limbs-add_shifted-overflow_add-i-goal {𝓁}
+limbs-add_shifted-overflow_add-i known =
+  let hin = shifted-in known.args.acc.old known.loop-i.acc known.args.x.now known.args.shift known.loop-i.i
+      known.loop-i.carry known.requires.trimmed known.requires.fits (known.loop-i.invariant.0)
+      (known.loop-i.invariant.1)
+      (elim known.after-if-i-len-2.branch [
+        inl way ↦ inl (omega (way.if-i-len.is, known.len.ensures.value))
+      | inr way ↦ inr way.if-carry.is ]) in
+  omega (hin, known.loop-i.acc-keeps_length, known.ranges.acc-length)
+
+pub limbs-add_shifted-loop-i-smaller {𝓁} : limbs-add_shifted-loop-i-smaller-goal {𝓁}
+limbs-add_shifted-loop-i-smaller known =
+  let acc = known.loop-i.acc in
+  let k = known.args.shift + known.loop-i.i in
+  let hin = shifted-in known.args.acc.old known.loop-i.acc known.args.x.now known.args.shift known.loop-i.i
+      known.loop-i.carry known.requires.trimmed known.requires.fits (known.loop-i.invariant.0)
+      (known.loop-i.invariant.1)
+      (elim known.after-if-i-len-2.branch [
+        inl way ↦ inl (omega (way.if-i-len.is, known.len.ensures.value))
+      | inr way ↦ inr way.if-carry.is ]) in
+  rw (length-set acc k known.overflowing_add-s2.result.0) (omega (hin, known.i.is))
+
+-- One step adds limb i of x, and the carry, at place shift + i.
+pub limbs-add_shifted-loop-i-preserved {𝓁} : limbs-add_shifted-loop-i-preserved-goal {𝓁}
+limbs-add_shifted-loop-i-preserved known =
+  let I = known.loop-i.invariant in
+  let i = known.loop-i.i in
+  let acc = known.loop-i.acc in
+  let x = known.args.x.now in
+  let sh = known.args.shift in
+  let z = known.element-acc.value in
+  let y = known.if-i-len-then-carry.y in
+  let c = known.loop-i.carry in
+  let s1 = known.overflowing_add-s1.result in
+  let s2 = known.overflowing_add-s2.result in
+  let next : known.i.result ≡ suc i = omega known.i.is in
+  let vx : value (take (suc i) x) ≡ value (take i x) + y * 2 ^ (64 * i) =
+    elim known.if-i-len-then-carry.branch [
+      inl way ↦ rw way.y-is (value-take-elem x i way.element-x.value way.element-x.is)
+    | inr way ↦
+        let h : length x ≤ i = omega (way.if-i-len-then-carry.is, known.len-then-carry.ensures.value) in
+        let h' : length x ≤ suc i = omega h in
+        rw (take_of_length-le x h', take_of_length-le x h, way.y-is) omega ] in
+  let bb : known.after-if-c1.value ≡ (s1.1 || s2.1) =
+    elim known.after-if-c1.branch [
+      inl way ↦
+        elim way.after-if-c1-then-carry.branch [
+          inl w ↦ rw (way.value-is, w.if-c1.is) refl
+        | inr w ↦ rw (way.value-is, w.if-c1.is, w.if-c2.is) refl ]
+    | inr way ↦ rw (way.value-is, way.if-c1.is, way.if-c2.is) refl ] in
+  let a = adc z y c known.ranges-acc.value known.ranges-if-i-len-then-carry.y in
+  let step : s2.0 + 2 ^ 64 * cond known.after-if-c1.value 1 0 ≡ z + y + cond c 1 0 =
+    rw (bb, known.overflowing_add-s1.ensures.overflow, known.overflowing_add-s2.ensures.overflow,
+        known.overflowing_add-s2.ensures.value, known.overflowing_add-s1.ensures.value) a in
+  ( rw (length-set acc (sh + i) s2.0) (I.0)
+  , rw next (shifted-step known.args.acc.old acc x sh i z y s2.0 (cond c 1 0) (cond known.after-if-c1.value 1 0)
+      known.element-acc.is vx step (I.1)) )
+
+-- With no carry and all of x added, the invariant is the contract.
+pub limbs-add_shifted-returns {𝓁} : limbs-add_shifted-returns-goal {𝓁}
+limbs-add_shifted-returns known =
+  let x = known.args.x.now in
+  let h : length x ≤ known.loop-i.i = omega (known.if-i-len.is, known.len.ensures.value) in
+  rw known.end-acc (omega (rw (known.if-carry.is, take_of_length-le x h) at (known.loop-i.invariant.1)))
+
+-- `out` starts as zeros: zero times b, with nothing above.
+pub limbs-mul_school-loop-i-init {𝓁} : limbs-mul_school-loop-i-init-goal {𝓁}
+limbs-mul_school-loop-i-init known =
+  let el = known.vec!from_zero-out.ensures.elements in
+  let n = known.vec!len.result + known.vec!len-2.result in
+  ( omega
+  , omega (known.vec!from_zero-out.ensures.len, known.vec!len.ensures.value, known.vec!len-2.ensures.value)
+  , rw el (limbs-zeros n)
+  , rw (el, value-zeros n) omega
+  , rw el (value-zero-drop (replicate n 0) _ (value-zeros n)) )
+
+-- One multiply-accumulate step of row i.
+pub limbs-mul_school-loop-j-preserved {𝓁} : limbs-mul_school-loop-j-preserved-goal {𝓁}
+limbs-mul_school-loop-j-preserved known =
+  let J = known.loop-j.invariant in
+  let o = known.loop-j.out in
+  let b = known.args.b.now in
+  let i = known.loop-i.i in
+  let j = known.loop-j.j in
+  let x = known.x.result in
+  let y = known.element-b.value in
+  let z = known.element-value.value in
+  let c = known.loop-j.carry in
+  let lb = length b in
+  let hz = rw known.deref.ensures.value at (known.element-value.is) in
+  let vb = value-take-elem b j y known.element-b.is in
+  let jlt : j < lb = omega (known.loop-j-test.is, known.len-then-x-ne0.ensures.value) in
+  let next : known.j.result ≡ suc j = omega known.j.is in
+  let m = mac-bounds x y z c (omega (known.x.is, known.ranges-a.value)) known.ranges-b.value known.ranges-value.value (J.5) in
+  let v = (x * y + z + c) % 2 ^ 64 in
+  let eo : known.borrow-deref_mut.new ≡ set o (i + j) v =
+    sym known.deref_mut.ensures.after ∙ known.end-value ∙ rw (known.deref_mut.ensures.before, known.t.is) refl in
+  ( J.0
+  , J.1
+  , omega (next, jlt)
+  , rw (eo, length-set o (i + j) v) (J.3)
+  , rw eo (limbs-set o (i + j) v (J.4) omega)
+  , omega (known.carry.is, known.t.is, m.3)
+  , rw (eo, known.carry.is, known.t.is, next)
+      (school-step o b i j x y z c (value (take i known.args.a.now) * value b) hz vb (J.6))
+  , rw (eo, drop-set_of_lt (i + lb) o (i + j) v (omega jlt)) (J.7) )
+
+-- Row i adds a's limb i times b at place i; a zero limb adds nothing.
+pub limbs-mul_school-loop-i-preserved {𝓁} : limbs-mul_school-loop-i-preserved-goal {𝓁}
+limbs-mul_school-loop-i-preserved known =
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let i = known.loop-i.i in
+  let lb = length b in
+  let next : known.i.result ≡ suc i = omega known.i.is in
+  let e2 : suc i + lb ≡ suc (i + lb) = omega in
+  let ilt : suc i ≤ length a = omega (known.loop-i-test.is, known.len.ensures.value) in
+  elim known.if-x-ne0.branch [
+    inl way ↦
+      let J = way.loop-j.invariant in
+      let o = way.loop-j.out in
+      let c = way.loop-j.carry in
+      let dm = way.deref_mut-then-x-ne0 in
+      let eL : way.len-then-x-ne0-2.result ≡ lb = way.len-then-x-ne0-2.ensures.value in
+      let eo : known.if-x-ne0.out ≡ set o (i + lb) c =
+        way.out-is ∙ sym dm.ensures.after ∙ way.end-value ∙ rw (dm.ensures.before, eL) refl in
+      let hz = rw (dm.ensures.before, eL) at (way.element-value.is) in
+      let ej : way.loop-j.j ≡ lb = omega (J.2, way.loop-j-test.is, way.len-then-x-ne0.ensures.value) in
+      ( omega ilt
+      , rw (eo, length-set o (i + lb) c) (J.3)
+      , rw eo (limbs-set o (i + lb) c (J.4) (J.5))
+      , rw (eo, next) (school-row o a b i known.x.result way.element-value.value c (J.1) hz (J.7) (rw ej at (J.6)))
+      , rw (eo, next, e2, drop-set_of_lt (suc (i + lb)) o (i + lb) c omega) (drop-zero-suc o (i + lb) (J.7)) )
+  | inr way ↦
+      let I = known.loop-i.invariant in
+      let o = known.loop-i.out in
+      let skip = school-skip a b i known.element-a.value known.element-a.is (omega (known.x.is, way.if-x-ne0.is)) in
+      ( omega ilt
+      , rw way.out-is (I.1)
+      , rw way.out-is (I.2)
+      , rw (way.out-is, next) (I.3 ∙ sym skip)
+      , rw (way.out-is, next, e2) (drop-zero-suc o (i + lb) (I.4)) ) ]
+
+pub limbs-mul_school-returns {𝓁} : limbs-mul_school-returns-goal {𝓁}
+limbs-mul_school-returns known =
+  let a = known.args.a.now in
+  let h : length a ≤ known.loop-i.i = omega (known.loop-i-test.is, known.len.ensures.value) in
+  rw (take_of_length-le a h) at (known.loop-i.invariant.3)
+
+-- `mul_limbs`'s unbalanced loop: out starts as zeros.
+pub limbs-mul_limbs-loop-i-init {𝓁} : limbs-mul_limbs-loop-i-init-goal {𝓁}
+limbs-mul_limbs-loop-i-init known =
+  let el = known.vec!from_zero-out.ensures.elements in
+  let n = known.vec!len.result + known.vec!len-2.result in
+  ( omega
+  , omega (known.if-len-lt32.is, known.len-3.ensures.value)
+  , omega (known.if-len-len-2.is, known.len-4.ensures.value, known.len-5.ensures.value)
+  , omega (known.vec!from_zero-out.ensures.len, known.vec!len.ensures.value, known.vec!len-2.ensures.value)
+  , rw (el, value-zeros n) omega )
+
+-- Each piece a[i..e] · b fits in out, by `piece-fits`.
+pub limbs-mul_limbs-add_shifted-requires-clause-fits {𝓁} : limbs-mul_limbs-add_shifted-requires-clause-fits-goal {𝓁}
+limbs-mul_limbs-add_shifted-requires-clause-fits known =
+  let I = known.loop-i.invariant in
+  let A = known.if-len-len.value-field-0.now in
+  let B = known.if-len-len.value-field-1.now in
+  let i = known.loop-i.i in
+  let e = known.if-i-len.end in
+  let he : (i ≤ e) × (e ≤ length A) =
+    elim known.if-i-len.branch [
+      inl way ↦
+        (omega (way.end-is, way.end.is, way.len-then-i-len.ensures.value, way.if-i-len.is,
+          known.len-then-len-len-2.ensures.value, known.len-then-len-len-3.ensures.value),
+         omega (way.end-is, way.end.is, way.len-then-i-len.ensures.value, way.if-i-len.is,
+          known.len-then-len-len-2.ensures.value, known.len-then-len-len-3.ensures.value))
+    | inr way ↦
+        (omega (way.end-is, way.len-end.ensures.value, known.loop-i-test.is, known.len-then-len-len.ensures.value),
+         omega (way.end-is, way.len-end.ensures.value, known.loop-i-test.is, known.len-then-len-len.ensures.value)) ] in
+  let vp : value known.deref.result.now ≡ value (drop i (take e A)) * value B =
+    rw known.deref.ensures.value (known.trim.ensures.value ∙ rw known.index.ensures.value at (known.mul_limbs-p.ensures.value)) in
+  piece-fits known.deref_mut.result.old A B known.deref.result.now i e known.ranges-a.a-items known.ranges-b.b-items
+    he.0 he.1 (rw known.deref_mut.ensures.before (I.3)) (rw known.deref_mut.ensures.before (I.4)) vp
+
+pub limbs-mul_limbs-loop-i-preserved {𝓁} : limbs-mul_limbs-loop-i-preserved-goal {𝓁}
+limbs-mul_limbs-loop-i-preserved known =
+  let I = known.loop-i.invariant in
+  let A = known.if-len-len.value-field-0.now in
+  let B = known.if-len-len.value-field-1.now in
+  let i = known.loop-i.i in
+  let e = known.if-i-len.end in
+  let he : (i ≤ e) × (e ≤ length A) =
+    elim known.if-i-len.branch [
+      inl way ↦
+        (omega (way.end-is, way.end.is, way.len-then-i-len.ensures.value, way.if-i-len.is,
+          known.len-then-len-len-2.ensures.value, known.len-then-len-len-3.ensures.value),
+         omega (way.end-is, way.end.is, way.len-then-i-len.ensures.value, way.if-i-len.is,
+          known.len-then-len-len-2.ensures.value, known.len-then-len-len-3.ensures.value))
+    | inr way ↦
+        (omega (way.end-is, way.len-end.ensures.value, known.loop-i-test.is, known.len-then-len-len.ensures.value),
+         omega (way.end-is, way.len-end.ensures.value, known.loop-i-test.is, known.len-then-len-len.ensures.value)) ] in
+  let vp : value known.deref.result.now ≡ value (drop i (take e A)) * value B =
+    rw known.deref.ensures.value (known.trim.ensures.value ∙ rw known.index.ensures.value at (known.mul_limbs-p.ensures.value)) in
+  ( he.1
+  , I.1
+  , I.2
+  , rw (sym known.deref_mut.ensures.after, known.deref_mut.range-last_length, known.deref_mut.ensures.before) (I.3)
+  , rw (sym known.deref_mut.ensures.after, known.add_shifted.ensures.value)
+      (piece-add known.deref_mut.result.old A B known.deref.result.now i e he.0
+        (rw known.deref_mut.ensures.before (I.4)) vp) )
+
+pub limbs-mul_limbs-returns-then-len-len {𝓁} : limbs-mul_limbs-returns-then-len-len-goal {𝓁}
+limbs-mul_limbs-returns-then-len-len known =
+  let A = known.if-len-len.value-field-0.now in
+  let h : length A ≤ known.loop-i.i = omega (known.loop-i-test.is, known.len-then-len-len.ensures.value) in
+  let swap : value A * value known.if-len-len.value-field-1.now ≡ value known.args.a.now * value known.args.b.now =
+    elim known.if-len-len.branch [
+      inl way ↦ rw (way.value-field-0-is, way.value-field-1-is) refl
+    | inr way ↦ rw (way.value-field-0-is, way.value-field-1-is) (mul_comm _ _) ] in
+  rw (take_of_length-le A h) at (known.loop-i.invariant.4) ∙ swap
+
+-- Karatsuba: z0, z1 = (a0 + a1)(b0 + b1) - z0 - z2 and z2, added at places 0, m and 2m, stay below
+-- 2^(64 · (la + lb)) at each step and sum to a · b (`kara-fits`).
+pub limbs-mul_limbs-add_shifted-2-requires-clause-fits {𝓁} : limbs-mul_limbs-add_shifted-2-requires-clause-fits-goal {𝓁}
+limbs-mul_limbs-add_shifted-2-requires-clause-fits known =
+  let A = known.if-len-len.value-field-0.now in
+  let B = known.if-len-len.value-field-1.now in
+  let m = known.m.result in
+  let M = 2 ^ (64 * m) in
+  let n = known.vec!len.result + known.vec!len-2.result in
+  let A0 = value (take m A) in
+  let A1 = value (drop m A) in
+  let B0 = value (take m B) in
+  let B1 = value (drop m B) in
+  let fa = known.split_at-a0.ensures in
+  let fb = known.split_at-b0.ensures in
+  let prod : value A * value B < 2 ^ (64 * n) =
+    prod-fits A B n known.ranges-a.a-items known.ranges-b.b-items
+      (omega (known.vec!len.ensures.value, known.vec!len-2.ensures.value)) in
+  let K = kara-fits A0 A1 B0 B1 M (2 ^ (64 * n)) (rw (value-split m A, value-split m B) at prod) in
+  let z0 : value known.borrow-trim-2.new ≡ A0 * B0 =
+    known.trim-2.ensures.value ∙ rw (fa.front, fb.front) at (known.mul_limbs-z0.ensures.value) in
+  let z2 : value known.borrow-trim-3.new ≡ A1 * B1 =
+    known.trim-3.ensures.value ∙ rw (fa.rest, fb.rest) at (known.mul_limbs-z2.ensures.value) in
+  let el = known.vec!from_zero-out.ensures.elements in
+  let v0 : value known.deref_mut-4.result.old ≡ 0 = rw (known.deref_mut-4.ensures.before, el) (value-zeros n) in
+  let l0 : length known.deref_mut-4.result.old ≡ n =
+    rw known.deref_mut-4.ensures.before (known.vec!from_zero-out.ensures.len) in
+  let x0 : value known.deref-6.result.now ≡ A0 * B0 = rw known.deref-6.ensures.value z0 in
+  rw (x0, l0) (omega (v0, K.2))
+
+pub limbs-mul_limbs-add_shifted-3-requires-clause-fits {𝓁} : limbs-mul_limbs-add_shifted-3-requires-clause-fits-goal {𝓁}
+limbs-mul_limbs-add_shifted-3-requires-clause-fits known =
+  let A = known.if-len-len.value-field-0.now in
+  let B = known.if-len-len.value-field-1.now in
+  let m = known.m.result in
+  let M = 2 ^ (64 * m) in
+  let n = known.vec!len.result + known.vec!len-2.result in
+  let A0 = value (take m A) in
+  let A1 = value (drop m A) in
+  let B0 = value (take m B) in
+  let B1 = value (drop m B) in
+  let fa = known.split_at-a0.ensures in
+  let fb = known.split_at-b0.ensures in
+  let prod : value A * value B < 2 ^ (64 * n) =
+    prod-fits A B n known.ranges-a.a-items known.ranges-b.b-items
+      (omega (known.vec!len.ensures.value, known.vec!len-2.ensures.value)) in
+  let K = kara-fits A0 A1 B0 B1 M (2 ^ (64 * n)) (rw (value-split m A, value-split m B) at prod) in
+  let z0 : value known.borrow-trim-2.new ≡ A0 * B0 =
+    known.trim-2.ensures.value ∙ rw (fa.front, fb.front) at (known.mul_limbs-z0.ensures.value) in
+  let z2 : value known.borrow-trim-3.new ≡ A1 * B1 =
+    known.trim-3.ensures.value ∙ rw (fa.rest, fb.rest) at (known.mul_limbs-z2.ensures.value) in
+  let el = known.vec!from_zero-out.ensures.elements in
+  let v0 : value known.deref_mut-4.result.old ≡ 0 = rw (known.deref_mut-4.ensures.before, el) (value-zeros n) in
+  let l0 : length known.deref_mut-4.result.old ≡ n =
+    rw known.deref_mut-4.ensures.before (known.vec!from_zero-out.ensures.len) in
+  let x0 : value known.deref-6.result.now ≡ A0 * B0 = rw known.deref-6.ensures.value z0 in
+  let v4 : value known.borrow-deref_mut-4.new ≡ A0 * B0 =
+    rw (sym known.deref_mut-4.ensures.after, known.add_shifted-2.ensures.value, v0, x0) omega in
+  let l4 : length known.borrow-deref_mut-4.new ≡ n =
+    rw (sym known.deref_mut-4.ensures.after, known.deref_mut-4.range-last_length) l0 in
+  let v5 : value known.deref_mut-5.result.old ≡ A0 * B0 = rw known.deref_mut-5.ensures.before v4 in
+  let l5 : length known.deref_mut-5.result.old ≡ n = rw known.deref_mut-5.ensures.before l4 in
+  let XX = (A0 + A1) * (B0 + B1) in
+  let X : value known.mul_limbs-z1.result ≡ XX =
+    rw (known.deref-2.ensures.value, known.deref-3.ensures.value, known.add_limbs.ensures.value,
+        known.add_limbs-2.ensures.value, fa.front, fa.rest, fb.front, fb.rest) at (known.mul_limbs-z1.ensures.value) in
+  let s1 = rw (known.deref-4.ensures.value, z0, known.deref_mut-2.ensures.before, X, known.deref_mut-2.ensures.after)
+    at (known.sub_in_place.ensures.value) in
+  let v2 : value known.borrow-deref_mut-2.new ≡ XX - A0 * B0 = s1 (K.0) in
+  let s2 = rw (known.deref-5.ensures.value, z2, known.deref_mut-3.ensures.before, known.deref_mut-3.ensures.after)
+    at (known.sub_in_place-2.ensures.value) in
+  let v3 : value known.borrow-deref_mut-3.new ≡ XX - A0 * B0 - A1 * B1 = omega (v2, s2 (rw v2 (K.1))) in
+  let x1 : value known.deref-7.result.now ≡ XX - A0 * B0 - A1 * B1 =
+    rw known.deref-7.ensures.value (known.trim-4.ensures.value ∙ v3) in
+  rw (x1, l5) (omega (v5, K.3))
+
+pub limbs-mul_limbs-add_shifted-4-requires-clause-fits {𝓁} : limbs-mul_limbs-add_shifted-4-requires-clause-fits-goal {𝓁}
+limbs-mul_limbs-add_shifted-4-requires-clause-fits known =
+  let A = known.if-len-len.value-field-0.now in
+  let B = known.if-len-len.value-field-1.now in
+  let m = known.m.result in
+  let M = 2 ^ (64 * m) in
+  let n = known.vec!len.result + known.vec!len-2.result in
+  let A0 = value (take m A) in
+  let A1 = value (drop m A) in
+  let B0 = value (take m B) in
+  let B1 = value (drop m B) in
+  let fa = known.split_at-a0.ensures in
+  let fb = known.split_at-b0.ensures in
+  let prod : value A * value B < 2 ^ (64 * n) =
+    prod-fits A B n known.ranges-a.a-items known.ranges-b.b-items
+      (omega (known.vec!len.ensures.value, known.vec!len-2.ensures.value)) in
+  let K = kara-fits A0 A1 B0 B1 M (2 ^ (64 * n)) (rw (value-split m A, value-split m B) at prod) in
+  let z0 : value known.borrow-trim-2.new ≡ A0 * B0 =
+    known.trim-2.ensures.value ∙ rw (fa.front, fb.front) at (known.mul_limbs-z0.ensures.value) in
+  let z2 : value known.borrow-trim-3.new ≡ A1 * B1 =
+    known.trim-3.ensures.value ∙ rw (fa.rest, fb.rest) at (known.mul_limbs-z2.ensures.value) in
+  let el = known.vec!from_zero-out.ensures.elements in
+  let v0 : value known.deref_mut-4.result.old ≡ 0 = rw (known.deref_mut-4.ensures.before, el) (value-zeros n) in
+  let l0 : length known.deref_mut-4.result.old ≡ n =
+    rw known.deref_mut-4.ensures.before (known.vec!from_zero-out.ensures.len) in
+  let x0 : value known.deref-6.result.now ≡ A0 * B0 = rw known.deref-6.ensures.value z0 in
+  let v4 : value known.borrow-deref_mut-4.new ≡ A0 * B0 =
+    rw (sym known.deref_mut-4.ensures.after, known.add_shifted-2.ensures.value, v0, x0) omega in
+  let l4 : length known.borrow-deref_mut-4.new ≡ n =
+    rw (sym known.deref_mut-4.ensures.after, known.deref_mut-4.range-last_length) l0 in
+  let v5 : value known.deref_mut-5.result.old ≡ A0 * B0 = rw known.deref_mut-5.ensures.before v4 in
+  let l5 : length known.deref_mut-5.result.old ≡ n = rw known.deref_mut-5.ensures.before l4 in
+  let XX = (A0 + A1) * (B0 + B1) in
+  let X : value known.mul_limbs-z1.result ≡ XX =
+    rw (known.deref-2.ensures.value, known.deref-3.ensures.value, known.add_limbs.ensures.value,
+        known.add_limbs-2.ensures.value, fa.front, fa.rest, fb.front, fb.rest) at (known.mul_limbs-z1.ensures.value) in
+  let s1 = rw (known.deref-4.ensures.value, z0, known.deref_mut-2.ensures.before, X, known.deref_mut-2.ensures.after)
+    at (known.sub_in_place.ensures.value) in
+  let v2 : value known.borrow-deref_mut-2.new ≡ XX - A0 * B0 = s1 (K.0) in
+  let s2 = rw (known.deref-5.ensures.value, z2, known.deref_mut-3.ensures.before, known.deref_mut-3.ensures.after)
+    at (known.sub_in_place-2.ensures.value) in
+  let v3 : value known.borrow-deref_mut-3.new ≡ XX - A0 * B0 - A1 * B1 = omega (v2, s2 (rw v2 (K.1))) in
+  let x1 : value known.deref-7.result.now ≡ XX - A0 * B0 - A1 * B1 =
+    rw known.deref-7.ensures.value (known.trim-4.ensures.value ∙ v3) in
+  let v6 : value known.deref_mut-6.result.old ≡ A0 * B0 + (XX - A0 * B0 - A1 * B1) * M =
+    rw (known.deref_mut-6.ensures.before, sym known.deref_mut-5.ensures.after, known.add_shifted-3.ensures.value, v5, x1) refl in
+  let l6 : length known.deref_mut-6.result.old ≡ n =
+    rw (known.deref_mut-6.ensures.before, sym known.deref_mut-5.ensures.after, known.deref_mut-5.range-last_length) l5 in
+  let x2 : value known.deref-8.result.now ≡ A1 * B1 = rw known.deref-8.ensures.value z2 in
+  let e1 : 64 * (2 * m) ≡ 64 * m + 64 * m = omega in
+  let eMM : 2 ^ (64 * (2 * m)) ≡ M * M = ap (λ k. 2 ^ k) e1 ∙ pow-add 2 (64 * m) (64 * m) in
+  rw (x2, eMM, l6) (omega (v6, K.4))
+
+pub limbs-mul_limbs-returns {𝓁} : limbs-mul_limbs-returns-goal {𝓁}
+limbs-mul_limbs-returns known =
+  let A = known.if-len-len.value-field-0.now in
+  let B = known.if-len-len.value-field-1.now in
+  let m = known.m.result in
+  let M = 2 ^ (64 * m) in
+  let n = known.vec!len.result + known.vec!len-2.result in
+  let A0 = value (take m A) in
+  let A1 = value (drop m A) in
+  let B0 = value (take m B) in
+  let B1 = value (drop m B) in
+  let fa = known.split_at-a0.ensures in
+  let fb = known.split_at-b0.ensures in
+  let prod : value A * value B < 2 ^ (64 * n) =
+    prod-fits A B n known.ranges-a.a-items known.ranges-b.b-items
+      (omega (known.vec!len.ensures.value, known.vec!len-2.ensures.value)) in
+  let K = kara-fits A0 A1 B0 B1 M (2 ^ (64 * n)) (rw (value-split m A, value-split m B) at prod) in
+  let z0 : value known.borrow-trim-2.new ≡ A0 * B0 =
+    known.trim-2.ensures.value ∙ rw (fa.front, fb.front) at (known.mul_limbs-z0.ensures.value) in
+  let z2 : value known.borrow-trim-3.new ≡ A1 * B1 =
+    known.trim-3.ensures.value ∙ rw (fa.rest, fb.rest) at (known.mul_limbs-z2.ensures.value) in
+  let el = known.vec!from_zero-out.ensures.elements in
+  let v0 : value known.deref_mut-4.result.old ≡ 0 = rw (known.deref_mut-4.ensures.before, el) (value-zeros n) in
+  let l0 : length known.deref_mut-4.result.old ≡ n =
+    rw known.deref_mut-4.ensures.before (known.vec!from_zero-out.ensures.len) in
+  let x0 : value known.deref-6.result.now ≡ A0 * B0 = rw known.deref-6.ensures.value z0 in
+  let v4 : value known.borrow-deref_mut-4.new ≡ A0 * B0 =
+    rw (sym known.deref_mut-4.ensures.after, known.add_shifted-2.ensures.value, v0, x0) omega in
+  let l4 : length known.borrow-deref_mut-4.new ≡ n =
+    rw (sym known.deref_mut-4.ensures.after, known.deref_mut-4.range-last_length) l0 in
+  let v5 : value known.deref_mut-5.result.old ≡ A0 * B0 = rw known.deref_mut-5.ensures.before v4 in
+  let l5 : length known.deref_mut-5.result.old ≡ n = rw known.deref_mut-5.ensures.before l4 in
+  let XX = (A0 + A1) * (B0 + B1) in
+  let X : value known.mul_limbs-z1.result ≡ XX =
+    rw (known.deref-2.ensures.value, known.deref-3.ensures.value, known.add_limbs.ensures.value,
+        known.add_limbs-2.ensures.value, fa.front, fa.rest, fb.front, fb.rest) at (known.mul_limbs-z1.ensures.value) in
+  let s1 = rw (known.deref-4.ensures.value, z0, known.deref_mut-2.ensures.before, X, known.deref_mut-2.ensures.after)
+    at (known.sub_in_place.ensures.value) in
+  let v2 : value known.borrow-deref_mut-2.new ≡ XX - A0 * B0 = s1 (K.0) in
+  let s2 = rw (known.deref-5.ensures.value, z2, known.deref_mut-3.ensures.before, known.deref_mut-3.ensures.after)
+    at (known.sub_in_place-2.ensures.value) in
+  let v3 : value known.borrow-deref_mut-3.new ≡ XX - A0 * B0 - A1 * B1 = omega (v2, s2 (rw v2 (K.1))) in
+  let x1 : value known.deref-7.result.now ≡ XX - A0 * B0 - A1 * B1 =
+    rw known.deref-7.ensures.value (known.trim-4.ensures.value ∙ v3) in
+  let v6 : value known.deref_mut-6.result.old ≡ A0 * B0 + (XX - A0 * B0 - A1 * B1) * M =
+    rw (known.deref_mut-6.ensures.before, sym known.deref_mut-5.ensures.after, known.add_shifted-3.ensures.value, v5, x1) refl in
+  let l6 : length known.deref_mut-6.result.old ≡ n =
+    rw (known.deref_mut-6.ensures.before, sym known.deref_mut-5.ensures.after, known.deref_mut-5.range-last_length) l5 in
+  let x2 : value known.deref-8.result.now ≡ A1 * B1 = rw known.deref-8.ensures.value z2 in
+  let e1 : 64 * (2 * m) ≡ 64 * m + 64 * m = omega in
+  let eMM : 2 ^ (64 * (2 * m)) ≡ M * M = ap (λ k. 2 ^ k) e1 ∙ pow-add 2 (64 * m) (64 * m) in
+  let v7 : value known.borrow-deref_mut-6.new ≡ A0 * B0 + (XX - A0 * B0 - A1 * B1) * M + A1 * B1 * (M * M) =
+    rw (sym known.deref_mut-6.ensures.after, known.add_shifted-4.ensures.value, v6, x2, eMM) refl in
+  let sab : value A * value B ≡ (A0 + M * A1) * (B0 + M * B1) = rw (value-split m A, value-split m B) refl in
+  let swap : value A * value B ≡ value known.args.a.now * value known.args.b.now =
+    elim known.if-len-len.branch [
+      inl way ↦ rw (way.value-field-0-is, way.value-field-1-is) refl
+    | inr way ↦ rw (way.value-field-0-is, way.value-field-1-is) (mul_comm _ _) ] in
+  v7 ∙ K.5 ∙ sym sab ∙ swap

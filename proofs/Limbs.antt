@@ -3,38 +3,55 @@
 
 -- Lemmas about `specs.value`, the number that little-endian base-2⁶⁴ limbs stand for.
 
-from Prim.Native.Nat use ℕ, suc, zero, ◌+◌, ◌*◌, ◌^◌, ◌%◌, ◌≤◌, ◌<◌
-from Rattle.lll.specs use value
-from native.Bool use leb, leb-eq-true_iff, leb-eq-false_iff
-from native.List use length, take, get_or, get_elem?, take-suc, length-take_of_le
-from native.Nat use pow-add
-from std.Bool use Bool, true, false, cond, ◌||◌
+from Prim.Native.Nat use bit_and, bit_or, log2, suc, zero, ℕ, ◌%◌, ◌*◌, ◌+◌, ◌-◌, ◌/◌, ◌<◌, ◌^◌, ◌≤◌
+from Rattle.lll.specs use trimmed, value
+from native.Bits use
+    bit_and-le_right, bit_and-mod-two-pow, bit_or-eq-add, bit_or_comm, log2_self-le, lt-log2_self,
+    zero-bit_and
+from native.Bool use leb, leb-eq-false_iff, leb-eq-true_iff, ltb, ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use
+    drop, drop-drop, drop-eq-get_or-cons, drop-length, get_elem?-eq-get_or, drop-set_of_lt, drop-take, get_elem?, get_or, length,
+    length-take_of_le, replicate, set, take, take-add, take-length, take-set_of_le, take-suc,
+    take-take, take_of_length-le
+from native.Nat use
+    div-add-mod, div-add-mod', div-lt_iff_lt-mul, zero-mod, lt_of_mul-lt-mul_left, lt_of_mul-lt-mul_right, mod-add-div, mod-add-div', mod-eq_of_lt, mod-lt,
+    mul-add-mod_self_right, mul-le-mul, mul-le-mul_left, mul-le-mul_right, mul-lt-mul_of_pos_right,
+    mul-mod_left, mul-suc, mul_assoc, mul_comm, mul_left_comm, mul_right_comm, pow-add,
+    pow-le-pow_right
+from std.Bool use Bool, cond, true, ◌||◌
 from std.List use List, [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr, ◌≢◌, ◌⊎◌
 from std.Option use Option, none, some
-from std.Path use ◌≡◌, ap, refl
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
 
 -- Appending a limb adds it at the next place.
 pub value-snoc : (xs : List ℕ) (s : ℕ) → value (xs ++ [ s ]) ≡ value xs + s * 2 ^ (64 * length xs)
 value-snoc [] s = omega
 value-snoc (x ∷ xs) s =
-  let e : 64 * suc (length xs) ≡ 64 + 64 * length xs = omega in
-  rw (value-snoc xs s, e, pow-add 2 64 (64 * length xs)) omega
+    let e : 64 * suc (length xs) ≡ 64 + 64 * length xs = omega in
+    rw (value-snoc xs s, e, pow-add 2 64 (64 * length xs)) omega
 
 -- The limbs below place i + 1 are those below i, and limb i.
-pub value-take-suc : (l : List ℕ) (i : ℕ) → i < length l
-  → value (take (suc i) l) ≡ value (take i l) + get_or l i 0 * 2 ^ (64 * i)
-value-take-suc l i h = rw (take-suc l i 0 h, value-snoc (take i l) (get_or l i 0), length-take_of_le i l (omega)) refl
+pub value-take-suc : (l : List ℕ) (i : ℕ)
+    → i < length l
+    → value (take (suc i) l) ≡ value (take i l) + get_or l i 0 * 2 ^ (64 * i)
+value-take-suc l i h =
+    rw (take-suc l i 0 h, value-snoc (take i l) (get_or l i 0), length-take_of_le i l omega) refl
 
 -- One step of the loop: the carry out of a limb, scaled to the limb's place.
-pub step : (V A B x y s c c' P : ℕ) → s + 2 ^ 64 * c' ≡ x + y + c → V + c * P ≡ A + B
-  → V + s * P + c' * (2 ^ 64 * P) ≡ (A + x * P) + (B + y * P)
+pub step : (V A B x y s c c' P : ℕ)
+    → s + 2 ^ 64 * c' ≡ x + y + c
+    → V + c * P ≡ A + B
+    → V + s * P + c' * (2 ^ 64 * P) ≡ (A + x * P) + (B + y * P)
 step V A B x y s c c' P h k = omega (ap (λ t. t * P) h)
 
 -- Two overflowing additions make an add-with-carry.
-pub adc : (x y : ℕ) (c : Bool) → x < 2 ^ 64 → y < 2 ^ 64
-  → ((x + y) % 2 ^ 64 + cond c 1 0) % 2 ^ 64
-      + 2 ^ 64 * cond (leb (2 ^ 64) (x + y) || leb (2 ^ 64) ((x + y) % 2 ^ 64 + cond c 1 0)) 1 0
-    ≡ x + y + cond c 1 0
+pub adc : (x y : ℕ) (c : Bool)
+    → x < 2 ^ 64
+    → y < 2 ^ 64
+    → ((x + y) % 2 ^ 64 + cond c 1 0) % 2 ^ 64
+        + 2 ^ 64 * cond (leb (2 ^ 64) (x + y) || leb (2 ^ 64) ((x + y) % 2 ^ 64 + cond c 1 0)) 1 0
+      ≡ x + y + cond c 1 0
 adc x y c hx hy = grind (leb-eq-true_iff, leb-eq-false_iff)
 
 abbrev unsome : Option ℕ → ℕ
@@ -46,23 +63,1147 @@ is-some none = 0
 is-some (some x) = 1
 
 -- Limb i, as Rattle states an index into a slice.
-pub value-take-elem : (l : List ℕ) (i x : ℕ) → get_elem? l i ≡ some x
-  → value (take (suc i) l) ≡ value (take i l) + x * 2 ^ (64 * i)
+pub value-take-elem : (l : List ℕ) (i x : ℕ)
+    → get_elem? l i ≡ some x
+    → value (take (suc i) l) ≡ value (take i l) + x * 2 ^ (64 * i)
 value-take-elem [] i x h = absurd (omega (ap is-some h))
 value-take-elem (y ∷ ys) zero x h = omega (ap unsome h)
 value-take-elem (y ∷ ys) (suc i) x h =
-  let e : 64 * suc i ≡ 64 + 64 * i = omega in
-  rw (value-take-elem ys i x h, e, pow-add 2 64 (64 * i)) omega
+    let e : 64 * suc i ≡ 64 + 64 * i = omega in
+    rw (value-take-elem ys i x h, e, pow-add 2 64 (64 * i)) omega
 
 -- The invariant of the addition loop holds again after limb i.
 pub preserve : (a b out : List ℕ) (i x y s c c' : ℕ)
-  → value out + c * 2 ^ (64 * i) ≡ value (take i a) + value (take i b)
-  → length out ≡ i
-  → value (take (suc i) a) ≡ value (take i a) + x * 2 ^ (64 * i)
-  → value (take (suc i) b) ≡ value (take i b) + y * 2 ^ (64 * i)
-  → s + 2 ^ 64 * c' ≡ x + y + c
-  → value (out ++ [ s ]) + c' * 2 ^ (64 * suc i) ≡ value (take (suc i) a) + value (take (suc i) b)
+    → value out + c * 2 ^ (64 * i) ≡ value (take i a) + value (take i b)
+    → length out ≡ i
+    → value (take (suc i) a) ≡ value (take i a) + x * 2 ^ (64 * i)
+    → value (take (suc i) b) ≡ value (take i b) + y * 2 ^ (64 * i)
+    → s + 2 ^ 64 * c' ≡ x + y + c
+    → value (out ++ [ s ]) + c' * 2 ^ (64 * suc i) ≡ value (take (suc i) a) + value (take (suc i) b)
 preserve a b out i x y s c c' inv len va vb h =
-  let e : 64 * suc i ≡ 64 + 64 * i = omega in
-  rw (value-snoc out s, len, e, pow-add 2 64 (64 * i), va, vb)
-    (step (value out) (value (take i a)) (value (take i b)) x y s c c' (2 ^ (64 * i)) h inv)
+    let e : 64 * suc i ≡ 64 + 64 * i = omega in
+    rw (value-snoc out s, len, e, pow-add 2 64 (64 * i), va, vb)
+      (step (value out) (value (take i a)) (value (take i b)) x y s c c' (2 ^ (64 * i)) h inv)
+
+-- Every limb is a u64, as Rattle states it of a slice's elements.
+abbrev pub Limbs : List ℕ → Type 0
+Limbs l = (i x : ℕ) → get_elem? l i ≡ some x → x < 2 ^ 64
+
+pub limbs-rest : (x : ℕ) (r : List ℕ) → Limbs (x ∷ r) → Limbs r
+limbs-rest x r h i y e = h (suc i) y e
+
+-- Limbs stand for a number below 2^(64 · length).
+pub value-lt : (l : List ℕ) → Limbs l → value l < 2 ^ (64 * length l)
+value-lt [] h = omega
+value-lt (x ∷ r) h =
+    let hx : x < 2 ^ 64 = h zero x refl in
+    let hr = value-lt r (limbs-rest x r h) in
+    let e : 64 * suc (length r) ≡ 64 + 64 * length r = omega in
+    let m = mul-le-mul_left (2 ^ 64) hr in
+    rw (e, pow-add 2 64 (64 * length r)) (omega (m, hx, mul-suc (2 ^ 64) (value r)))
+
+-- The limbs below place i, and those from it.
+pub value-split :
+    (i : ℕ) (l : List ℕ) → value l ≡ value (take i l) + 2 ^ (64 * i) * value (drop i l)
+value-split zero l = omega
+value-split (suc i) [] = omega
+value-split (suc i) (x ∷ r) =
+    let ih = value-split i r in
+    let e : 64 * suc i ≡ 64 + 64 * i = omega in
+    rw (e, pow-add 2 64 (64 * i), mul_assoc (2 ^ 64) (2 ^ (64 * i)) (value (drop i r))) (omega ih)
+
+-- From limb i up: limb i, then the rest one place higher.
+pub value-drop-elem : (l : List ℕ) (i x : ℕ)
+    → get_elem? l i ≡ some x
+    → value (drop i l) ≡ x + 2 ^ 64 * value (drop (suc i) l)
+value-drop-elem [] i x h = absurd (omega (ap is-some h))
+value-drop-elem (y ∷ ys) zero x h = omega (ap unsome h)
+value-drop-elem (y ∷ ys) (suc i) x h = value-drop-elem ys i x h
+
+pub value-take-le : (i : ℕ) (l : List ℕ) → value (take i l) ≤ value l
+value-take-le i l = omega (value-split i l)
+
+-- The limbs below place i stand for less than 2^(64 · i).
+pub value-take-lt : (i : ℕ) (l : List ℕ) → Limbs l → value (take i l) < 2 ^ (64 * i)
+value-take-lt zero l h = omega
+value-take-lt (suc i) [] h = omega (pow-le-pow_right {n = 2} omega {i = 0} {j = 64 * suc i} omega)
+value-take-lt (suc i) (x ∷ r) h =
+    let hx : x < 2 ^ 64 = h zero x refl in
+    let hr = value-take-lt i r (limbs-rest x r h) in
+    let e : 64 * suc i ≡ 64 + 64 * i = omega in
+    let m = mul-le-mul_left (2 ^ 64) hr in
+    rw (e, pow-add 2 64 (64 * i)) (omega (m, hx, mul-suc (2 ^ 64) (value (take i r))))
+
+-- A trimmed list of n + 1 limbs stands for at least 2^(64 · n).
+pub value-ge : (l : List ℕ) → trimmed l → 0 < length l → 2 ^ (64 * (length l - 1)) ≤ value l
+value-ge l t h =
+    let n = length l - 1 in
+    let top = get_or l n 0 in
+    let d : drop n l ≡ top ∷ drop (suc n) l = drop-eq-get_or-cons l n 0 (omega h) in
+    let s : suc n ≡ length l = omega h in
+    let d' : drop n l ≡ top ∷ [] = rw (s, drop-length l) at d in
+    let v : value (drop n l) ≡ top = rw d' omega in
+    let nz : top ≢ 0 = t h in
+    let m = mul-le-mul_left {m = 1} {n = top} (2 ^ (64 * n)) (omega nz) in
+    omega (rw v at (value-split n l), m)
+
+-- Of two trimmed lists of limbs, the shorter stands for the smaller number.
+pub value-lt-longer : (a b : List ℕ) → Limbs a → trimmed b → length a < length b → value a < value b
+value-lt-longer a b la tb h =
+    let p =
+      pow-le-pow_right {n = 2} omega {i = 64 * length a} {j = 64 * (length b - 1)} (omega h) in
+    omega (value-lt a la, p, value-ge b tb (omega h))
+
+-- Two lists that agree from place i + 1 up, and differ at place i, compare as their limbs i do.
+pub value-lt-at : (a b : List ℕ) (i x y : ℕ)
+    → Limbs a
+    → get_elem? a i ≡ some x
+    → get_elem? b i ≡ some y
+    → x < y
+    → value (drop (suc i) a) ≡ value (drop (suc i) b)
+    → value a < value b
+value-lt-at a b i x y la ha hb lt same =
+    let P = 2 ^ (64 * i) in
+    let D = value (drop (suc i) a) in
+    let da : value (drop i a) ≡ x + 2 ^ 64 * D = value-drop-elem a i x ha in
+    let db : value (drop i b) ≡ y + 2 ^ 64 * D = value-drop-elem b i y hb ∙ rw same refl in
+    let m = mul-le-mul_left {m = suc (x + 2 ^ 64 * D)} {n = y + 2 ^ 64 * D} P (omega lt) in
+    let sa = rw da at (value-split i a) in
+    let sb = rw db at (value-split i b) in
+    omega (sa, sb, value-take-lt i a la, m, mul-suc P (x + 2 ^ 64 * D), value-take-le i b)
+
+-- Writing limb k: the old limb's part leaves the number, the new one's comes in.
+pub value-set : (l : List ℕ) (k z s : ℕ)
+    → get_elem? l k ≡ some z
+    → value (set l k s) + z * 2 ^ (64 * k) ≡ value l + s * 2 ^ (64 * k)
+value-set [] k z s h = absurd (omega (ap is-some h))
+value-set (y ∷ ys) zero z s h = omega (ap unsome h)
+value-set (y ∷ ys) (suc k) z s h =
+    let ih = value-set ys k z s h in
+    let e : 64 * suc k ≡ 64 + 64 * k = omega in
+    rw (e, pow-add 2 64 (64 * k), mul_left_comm z (2 ^ 64) (2 ^ (64 * k)),
+        mul_left_comm s (2 ^ 64) (2 ^ (64 * k)))
+      (omega ih)
+
+pub limbs-set : (l : List ℕ) (k s : ℕ) → Limbs l → s < 2 ^ 64 → Limbs (set l k s)
+limbs-set [] k s h hs i x e = absurd (omega (ap is-some e))
+limbs-set (y ∷ ys) zero s h hs zero x e = omega (ap unsome e, hs)
+limbs-set (y ∷ ys) zero s h hs (suc i) x e = h (suc i) x e
+limbs-set (y ∷ ys) (suc k) s h hs zero x e = h zero x e
+limbs-set (y ∷ ys) (suc k) s h hs (suc i) x e = limbs-set ys k s (limbs-rest y ys h) hs i x e
+
+-- Two overflowing subtractions make a subtract-with-borrow.
+pub sbb : (x y : ℕ) (c : Bool)
+    → x < 2 ^ 64
+    → y < 2 ^ 64
+    → ((x + 2 ^ 64 - y) % 2 ^ 64 + 2 ^ 64 - cond c 1 0) % 2 ^ 64 + y + cond c 1 0
+      ≡ x + 2 ^ 64 * cond (ltb x y || ltb ((x + 2 ^ 64 - y) % 2 ^ 64) (cond c 1 0)) 1 0
+sbb x y c hx hy = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+-- A zero limb on top, or none: dropping it leaves the number.
+pub value-top-zero :
+    (l : List ℕ) → get_or l (length l - 1) 0 ≡ 0 → value (take (length l - 1) l) ≡ value l
+value-top-zero [] h = refl
+value-top-zero (x ∷ r) h =
+    let n = length r in
+    let d : drop n (x ∷ r) ≡ get_or (x ∷ r) n 0 ∷ drop (suc n) (x ∷ r) =
+      drop-eq-get_or-cons (x ∷ r) n 0 omega in
+    let d' : drop n (x ∷ r) ≡ get_or (x ∷ r) n 0 ∷ [] = rw (drop-length (x ∷ r)) at d in
+    let sn : length (x ∷ r) - 1 ≡ n = omega in
+    let h' : get_or (x ∷ r) n 0 ≡ 0 = rw sn at h in
+    let v : value (drop n (x ∷ r)) ≡ 0 = rw (d', h') omega in
+    rw sn (omega (rw v at (value-split n (x ∷ r))))
+
+-- From place k up all limbs are zero: then limb k is zero, and so is all above it.
+pub drop-zero-elem : (l : List ℕ) (k z : ℕ) → value (drop k l) ≡ 0 → get_elem? l k ≡ some z → z ≡ 0
+drop-zero-elem l k z h e = omega (value-drop-elem l k z e, h)
+
+pub drop-zero-suc : (l : List ℕ) (k : ℕ) → value (drop k l) ≡ 0 → value (drop (suc k) l) ≡ 0
+drop-zero-suc [] k h = omega
+drop-zero-suc (y ∷ ys) zero h = omega h
+drop-zero-suc (y ∷ ys) (suc k) h = drop-zero-suc ys k h
+
+-- Limbs that are zero from place k up stand for less than 2^(64 · k).
+pub value-lt-drop-zero :
+    (l : List ℕ) (k : ℕ) → Limbs l → value (drop k l) ≡ 0 → value l < 2 ^ (64 * k)
+value-lt-drop-zero l k h z = omega (rw z at (value-split k l), value-take-lt k l h)
+
+-- n zero limbs.
+pub value-zeros : (n : ℕ) → value (replicate n 0) ≡ 0
+unfolding replicate
+value-zeros zero = refl
+value-zeros (suc n) = omega (value-zeros n)
+
+pub limbs-zeros : (n : ℕ) → Limbs (replicate n 0)
+unfolding replicate
+limbs-zeros zero i x e = absurd (omega (ap is-some e))
+limbs-zeros (suc n) zero x e = omega (ap unsome e)
+limbs-zeros (suc n) (suc i) x e = limbs-zeros n i x e
+
+-- One step of the subtraction loop: limb i of a becomes s, and the borrow moves up.
+pub sub-step : (a0 a b : List ℕ) (i x y s c c' : ℕ)
+    → get_elem? a i ≡ some x
+    → value (take (suc i) b) ≡ value (take i b) + y * 2 ^ (64 * i)
+    → s + y + c ≡ x + 2 ^ 64 * c'
+    → value a + value (take i b) ≡ value a0 + c * 2 ^ (64 * i)
+    → value (set a i s) + value (take (suc i) b) ≡ value a0 + c' * 2 ^ (64 * suc i)
+sub-step a0 a b i x y s c c' hx vb h inv =
+    let e : 64 * suc i ≡ 64 + 64 * i = omega in
+    let P = 2 ^ (64 * i) in
+    rw (e, pow-add 2 64 (64 * i), vb)
+      (omega (value-set a i x s hx, ap (λ t. t * P) h, inv, mul_assoc c' (2 ^ 64) P))
+
+-- When the subtraction loop stops, a holds a's number minus b's, if b's was at most a's.
+pub sub-done : (a0 a b : List ℕ) (i c : ℕ)
+    → Limbs a0
+    → Limbs a
+    → length a ≡ length a0
+    → value a + value (take i b) ≡ value a0 + c * 2 ^ (64 * i)
+    → c ≤ 1
+    → (length a0 ≤ i) ⊎ ((length b ≤ i) × (c ≡ 0))
+    → value b ≤ value a0
+    → value a ≡ value a0 - value b
+sub-done a0 a b i c l0 l len inv c1 stop le = elim stop [
+  | inl full ↦
+      let n = length a0 in
+      let ta : take i a0 ≡ a0 = take_of_length-le a0 full in
+      let bt = value-take-le i b in
+      let ha = value-lt a l in
+      let h0 = value-lt a0 l0 in
+      let p = pow-le-pow_right {n = 2} omega {i = 64 * n} {j = 64 * i} (omega full) in
+      let sb = value-split i b in
+      let P = 2 ^ (64 * i) in
+      let ha' : value a < 2 ^ (64 * n) = rw len at ha in
+      let cz : c ≡ 0 =
+        let cases : (c ≡ 0) ⊎ (1 ≤ c) = omega in
+        elim cases [
+          | inl z ↦ z
+          | inr one ↦ absurd (omega (inv, bt, le, ha', p, mul-le-mul_right {m = 1} {n = c} P one))
+        ] in
+      let D = value (drop i b) in
+      let dz : P * D ≡ 0 =
+        let cases : (D ≡ 0) ⊎ (1 ≤ D) = omega in
+        elim cases [
+          | inl z ↦ rw z omega
+          | inr one ↦ absurd (omega (sb, le, h0, p, mul-le-mul_left {m = 1} {n = D} P one))
+        ] in
+      omega (rw cz at inv, sb, dz)
+  | inr part ↦ let tb : take i b ≡ b = take_of_length-le b part.0 in omega (rw (tb, part.1) at inv)
+]
+
+-- One step of `add_shifted`: limb s + i of acc gets limb i of x and the carry.
+pub shifted-step : (acc0 acc x : List ℕ) (s i z y w c c' : ℕ)
+    → get_elem? acc (s + i) ≡ some z
+    → value (take (suc i) x) ≡ value (take i x) + y * 2 ^ (64 * i)
+    → w + 2 ^ 64 * c' ≡ z + y + c
+    → value acc + c * 2 ^ (64 * (s + i)) ≡ value acc0 + value (take i x) * 2 ^ (64 * s)
+    → value (set acc (s + i) w) + c' * 2 ^ (64 * (s + suc i))
+      ≡ value acc0 + value (take (suc i) x) * 2 ^ (64 * s)
+shifted-step acc0 acc x s i z y w c c' hz vx h inv =
+    let Q = 2 ^ (64 * s) in
+    let Pi = 2 ^ (64 * i) in
+    let R = 2 ^ (64 * (s + i)) in
+    let er : R ≡ Q * Pi = ap (λ n. 2 ^ n) omega ∙ pow-add 2 (64 * s) (64 * i) in
+    let e2 : 2 ^ (64 * (s + suc i)) ≡ 2 ^ 64 * R =
+      ap (λ n. 2 ^ n) omega ∙ pow-add 2 64 (64 * (s + i)) in
+    let ex : value (take (suc i) x) * Q ≡ value (take i x) * Q + y * R = rw (vx, er) grind in
+    rw (e2, ex)
+      (omega (value-set acc (s + i) z w hz, ap (λ t. t * R) h, inv, mul_assoc c' (2 ^ 64) R))
+
+-- 2^a < 2^b only if a < b.
+pub pow-lt-cancel : (a b : ℕ) → 2 ^ a < 2 ^ b → a < b
+pow-lt-cancel a b h =
+    let cases : (a < b) ⊎ (b ≤ a) = omega in
+    elim cases [
+      | inl lt ↦ lt
+      | inr ge ↦ absurd (omega (h, pow-le-pow_right {n = 2} omega {i = b} {j = a} ge))
+    ]
+
+-- If x · 2^(64·s) fits below 2^(64·n) and x is trimmed, x's limbs end below place n.
+pub shifted-fits : (x : List ℕ) (s n V : ℕ)
+    → trimmed x
+    → V + value x * 2 ^ (64 * s) < 2 ^ (64 * n)
+    → 0 < length x
+    → s + length x ≤ n
+shifted-fits x s n V t h pos =
+    let g = value-ge x t pos in
+    let k = 64 * (length x - 1) in
+    let m = mul-le-mul_right {m = 2 ^ k} {n = value x} (2 ^ (64 * s)) g in
+    let e : 2 ^ k * 2 ^ (64 * s) ≡ 2 ^ (k + 64 * s) = sym (pow-add 2 k (64 * s)) in
+    omega (pow-lt-cancel (k + 64 * s) (64 * n) (omega (rw e at m, h)), pos)
+
+-- A set carry at place p, inside a sum that fits below 2^(64·n), puts p below n.
+pub carry-fits : (V W p n : ℕ) → V + 2 ^ (64 * p) ≡ W → W < 2 ^ (64 * n) → p < n
+carry-fits V W p n e h = let q = pow-lt-cancel (64 * p) (64 * n) (omega (e, h)) in omega q
+
+-- The u128 arithmetic of a multiply-accumulate step neither overflows nor leaves a carry past 64 bits.
+pub mac-bounds : (x y z c : ℕ)
+    → x < 2 ^ 64
+    → y < 2 ^ 64
+    → z < 2 ^ 64
+    → c < 2 ^ 64
+    → (x * y < 2 ^ 128)
+      × (x * y + z < 2 ^ 128)
+      × (x * y + z + c < 2 ^ 128)
+      × ((x * y + z + c) / 2 ^ 64 < 2 ^ 64)
+mac-bounds x y z c hx hy hz hc =
+    let m = mul-le-mul {n₁ = x} {m₁ = y} {n₂ = 2 ^ 64 - 1} {m₂ = 2 ^ 64 - 1} omega omega in
+    let q = (div-lt_iff_lt-mul {k = 2 ^ 64} {x = x * y + z + c} {y = 2 ^ 64} omega).1 (omega m) in
+    (omega m, omega m, omega m, q)
+
+-- One step of the inner loop of `mul_school`: limb i + j of out gets x · y, its old limb and the carry.
+pub school-step : (out b : List ℕ) (i j x y z c W : ℕ)
+    → get_elem? out (i + j) ≡ some z
+    → value (take (suc j) b) ≡ value (take j b) + y * 2 ^ (64 * j)
+    → value out + c * 2 ^ (64 * (i + j)) ≡ W + x * value (take j b) * 2 ^ (64 * i)
+    → value (set out (i + j) ((x * y + z + c) % 2 ^ 64))
+        + (x * y + z + c) / 2 ^ 64 * 2 ^ (64 * (i + suc j))
+      ≡ W + x * value (take (suc j) b) * 2 ^ (64 * i)
+school-step out b i j x y z c W hz vb inv =
+    let t = x * y + z + c in
+    let Pi = 2 ^ (64 * i) in
+    let Pj = 2 ^ (64 * j) in
+    let R = 2 ^ (64 * (i + j)) in
+    let er : R ≡ Pi * Pj = ap (λ n. 2 ^ n) omega ∙ pow-add 2 (64 * i) (64 * j) in
+    let e2 : 2 ^ (64 * (i + suc j)) ≡ 2 ^ 64 * R =
+      ap (λ n. 2 ^ n) omega ∙ pow-add 2 64 (64 * (i + j)) in
+    let ex : x * (value (take j b) + y * Pj) * Pi ≡ x * value (take j b) * Pi + x * y * R =
+      rw er grind in
+    let dm = ap (λ q. q * R) (mod-add-div t (2 ^ 64)) in
+    rw (e2, vb, ex)
+      (omega (value-set out (i + j) z (t % 2 ^ 64) hz, dm, inv, mul_assoc (t / 2 ^ 64) (2 ^ 64) R))
+
+-- (A0 + M·A1)(B0 + M·B1), as Karatsuba's three products put it together.
+pub karatsuba : (A0 A1 B0 B1 M : ℕ)
+    → (A0 + M * A1) * (B0 + M * B1)
+      ≡ A0 * B0 + ((A0 + A1) * (B0 + B1) - A0 * B0 - A1 * B1) * M + A1 * B1 * (M * M)
+karatsuba A0 A1 B0 B1 M =
+    let s : (A0 + A1) * (B0 + B1) ≡ A0 * B0 + A1 * B1 + (A0 * B1 + A1 * B0) = grind in
+    let d : (A0 + A1) * (B0 + B1) - A0 * B0 - A1 * B1 ≡ A0 * B1 + A1 * B0 = omega s in rw d grind
+
+-- The end of a row of `mul_school`: the carry goes to limb i + length b, which is still zero.
+pub school-row : (out a b : List ℕ) (i x z c : ℕ)
+    → get_elem? a i ≡ some x
+    → get_elem? out (i + length b) ≡ some z
+    → value (drop (i + length b) out) ≡ 0
+    → value out + c * 2 ^ (64 * (i + length b))
+      ≡ value (take i a) * value b + x * value (take (length b) b) * 2 ^ (64 * i)
+    → value (set out (i + length b) c) ≡ value (take (suc i) a) * value b
+school-row out a b i x z c ha hz zr inv =
+    let z0 : z ≡ 0 = drop-zero-elem out (i + length b) z zr hz in
+    let vs = rw z0 at (value-set out (i + length b) z c hz) in
+    let va = value-take-elem a i x ha in
+    let ex : (value (take i a) + x * 2 ^ (64 * i)) * value b
+        ≡ value (take i a) * value b + x * value b * 2 ^ (64 * i) =
+      grind in
+    rw (va, ex) (omega (vs, rw (take-length b) at inv))
+
+-- A row whose limb of a is zero adds nothing.
+pub school-skip : (a b : List ℕ) (i x : ℕ)
+    → get_elem? a i ≡ some x
+    → x ≡ 0
+    → value (take (suc i) a) * value b ≡ value (take i a) * value b
+school-skip a b i x ha z = rw (value-take-elem a i x ha, z) grind
+
+-- The limbs below place i + k: those below i, then k limbs from place i.
+pub value-take-add : (i k : ℕ) (l : List ℕ)
+    → value (take (i + k) l) ≡ value (take i l) + 2 ^ (64 * i) * value (take k (drop i l))
+value-take-add i k l =
+    let t = take-add i k l in
+    let s = value-split i (take (i + k) l) in
+    let a : take i (take (i + k) l) ≡ take i l = take-take i (i + k) l ∙ ap (λ n. take n l) omega in
+    let b : drop i (take (i + k) l) ≡ take k (drop i l) =
+      drop-take i (i + k) l ∙ ap (λ n. take n (drop i l)) omega in
+    rw (a, b) at s
+
+-- Reading back a limb just written.
+pub get-set-same : (l : List ℕ) (i v : ℕ) → i < length l → get_elem? (set l i v) i ≡ some v
+get-set-same [] i v h = absurd (omega h)
+get-set-same (y ∷ ys) zero v h = refl
+get-set-same (y ∷ ys) (suc i) v h = get-set-same ys i v (omega h)
+
+-- Bits that don't overlap: or is addition.
+pub or-disjoint : (y c k : ℕ) → c < 2 ^ k → bit_or (y * 2 ^ k) c ≡ y * 2 ^ k + c
+or-disjoint y c k h =
+    let a = bit_and (y * 2 ^ k) c in
+    let lt : a < 2 ^ k = omega (bit_and-le_right (y * 2 ^ k) c, h) in
+    let m : a % 2 ^ k ≡ bit_and (y * 2 ^ k % 2 ^ k) (c % 2 ^ k) =
+      bit_and-mod-two-pow k (y * 2 ^ k) c in
+    let z : y * 2 ^ k % 2 ^ k ≡ 0 = mul-mod_left y (2 ^ k) in
+    let a0 : a ≡ 0 = sym (mod-eq_of_lt lt) ∙ rw (z, zero-bit_and) at m in
+    bit_or-eq-add (y * 2 ^ k) c a0
+
+-- The u128 (r << 64) | x, for r and x below 2^64.
+pub join-limbs :
+    (r x : ℕ) → r < 2 ^ 64 → x < 2 ^ 64 → bit_or (r * 2 ^ 64 % 2 ^ 128) x ≡ r * 2 ^ 64 + x
+join-limbs r x hr hx =
+    let lt : r * 2 ^ 64 < 2 ^ 128 =
+      omega (mul-lt-mul_of_pos_right {m = r} {n = 2 ^ 64} {k = 2 ^ 64} hr omega) in
+    rw (mod-eq_of_lt lt) (or-disjoint r x 64 hx)
+
+-- One step of `divmod_small`: limb i of a joins the remainder, and limb i of q gets the digit.
+pub dsmall-step : (a q : List ℕ) (i x r d : ℕ)
+    → 0 < d
+    → r < d
+    → x < 2 ^ 64
+    → get_elem? a i ≡ some x
+    → i < length q
+    → value (drop (suc i) a) ≡ value (drop (suc i) q) * d + r
+    → value (drop i a) ≡ value (drop i (set q i ((r * 2 ^ 64 + x) / d))) * d + (r * 2 ^ 64 + x) % d
+dsmall-step a q i x r d hd hr hx ha hq inv =
+    let cur = r * 2 ^ 64 + x in
+    let v = cur / d in
+    let dq = value-drop-elem (set q i v) i v (get-set-same q i v hq) in
+    let ds : drop (suc i) (set q i v) ≡ drop (suc i) q = drop-set_of_lt (suc i) q i v omega in
+    let da = value-drop-elem a i x ha in
+    let dm = div-add-mod' cur d in
+    let ex : (v + 2 ^ 64 * value (drop (suc i) q)) * d
+        ≡ v * d + 2 ^ 64 * (value (drop (suc i) q) * d) =
+      grind in
+    rw (da, dq, ds, ex) (omega (inv, dm))
+
+-- The digit of a step of `divmod_small` fits in a limb, and the remainder stays below d.
+pub dsmall-fits : (r x d : ℕ)
+    → 0 < d
+    → r < d
+    → x < 2 ^ 64
+    → ((r * 2 ^ 64 + x) / d < 2 ^ 64) × ((r * 2 ^ 64 + x) % d < d)
+dsmall-fits r x d hd hr hx =
+    let m = mul-le-mul_right {m = suc r} {n = d} (2 ^ 64) hr in
+    ((div-lt_iff_lt-mul {k = d} {x = r * 2 ^ 64 + x} {y = 2 ^ 64} hd).1
+        (omega (m, mul_comm d (2 ^ 64))),
+      mod-lt (r * 2 ^ 64 + x) hd)
+
+-- (x * 2^s) % 2^64, as the bits of x that stay.
+pub mod-shift : (x s k : ℕ) → s + k ≡ 64 → x * 2 ^ s % 2 ^ 64 ≡ x % 2 ^ k * 2 ^ s
+mod-shift x s k e =
+    let Q = 2 ^ k in
+    let e' : 64 ≡ k + s = omega e in
+    let e64 : 2 ^ 64 ≡ Q * 2 ^ s = ap (λ n. 2 ^ n) e' ∙ pow-add 2 k s in
+    let dm = div-add-mod' x Q in
+    let lt : x % Q * 2 ^ s < 2 ^ 64 =
+      rw e64 (mul-lt-mul_of_pos_right {m = x % Q} {n = Q} {k = 2 ^ s} (mod-lt x omega) omega) in
+    let ex : x * 2 ^ s ≡ x / Q * 2 ^ 64 + x % Q * 2 ^ s = rw e64 (grind dm) in
+    rw (ex, mul-add-mod_self_right (x / Q) (2 ^ 64) (x % Q * 2 ^ s)) (mod-eq_of_lt lt)
+
+-- One limb of `shl_bits` for 0 < s < 64: x's low bits move up, the carry in fills the bottom, its top bits carry out.
+pub shl-limb : (x c s : ℕ)
+    → s < 64
+    → x < 2 ^ 64
+    → c < 2 ^ s
+    → (bit_or (x * 2 ^ s % 2 ^ 64) c + 2 ^ 64 * (x / 2 ^ (64 - s)) ≡ x * 2 ^ s + c)
+      × (x / 2 ^ (64 - s) < 2 ^ s)
+shl-limb x c s hs hx hc =
+    let k = 64 - s in
+    let Q = 2 ^ k in
+    let e' : 64 ≡ k + s = omega in
+    let e64 : 2 ^ 64 ≡ Q * 2 ^ s = ap (λ n. 2 ^ n) e' ∙ pow-add 2 k s in
+    let ms = mod-shift x s k omega in
+    let dm = div-add-mod' x Q in
+    let ex : x * 2 ^ s ≡ x / Q * 2 ^ 64 + x % Q * 2 ^ s = rw e64 (grind dm) in
+    (rw (ms, or-disjoint (x % Q) c s hc) (omega (ex, mul_comm (2 ^ 64) (x / Q))),
+      (div-lt_iff_lt-mul {k = Q} {x = x} {y = 2 ^ s} omega).1
+        (omega (rw e64 at hx, mul_comm Q (2 ^ s))))
+
+-- Knuth's theorem A: the estimate from the top limbs never falls below the digit.
+pub knuth-above : (W num rest P btop V : ℕ)
+    → W ≡ num * P + rest
+    → rest < P
+    → btop * P ≤ V
+    → 0 < btop
+    → W < (num / btop + 1) * V
+knuth-above W num rest P btop V hw hr hv hb =
+    let Q = num / btop + 1 in
+    let dm = div-add-mod num btop in
+    let lt : num + 1 ≤ Q * btop = omega (dm, mod-lt num hb, mul_comm btop (num / btop)) in
+    let a = mul-le-mul_right {m = num + 1} {n = Q * btop} P lt in
+    let b = mul-le-mul_left {m = btop * P} {n = V} Q hv in omega (hw, hr, a, b, mul_assoc Q btop P)
+
+-- A correction for a too-large estimate keeps it above the digit: by the second limb of the divisor.
+pub knuth-correct : (W num u2 rest P2 qhat rhat btop bnext V : ℕ)
+    → W ≡ (num * 2 ^ 64 + u2) * P2 + rest
+    → rest < P2
+    → (btop * 2 ^ 64 + bnext) * P2 ≤ V
+    → num ≡ qhat * btop + rhat
+    → rhat * 2 ^ 64 + u2 < qhat * bnext
+    → W < qhat * V
+knuth-correct W num u2 rest P2 qhat rhat btop bnext V hw hr hv hn ht =
+    let g1 : (qhat * btop + rhat) * 2 ^ 64 ≡ qhat * btop * 2 ^ 64 + rhat * 2 ^ 64 = grind in
+    let g2 : qhat * (btop * 2 ^ 64 + bnext) ≡ qhat * btop * 2 ^ 64 + qhat * bnext = grind in
+    let le : num * 2 ^ 64 + u2 + 1 ≤ qhat * (btop * 2 ^ 64 + bnext) = rw hn (omega (ht, g1, g2)) in
+    let a =
+      mul-le-mul_right {m = num * 2 ^ 64 + u2 + 1} {n = qhat * (btop * 2 ^ 64 + bnext)} P2 le in
+    let b = mul-le-mul_left {m = (btop * 2 ^ 64 + bnext) * P2} {n = V} qhat hv in
+    omega (hw, hr, a, b, mul_assoc qhat (btop * 2 ^ 64 + bnext) P2)
+
+-- Knuth's theorem B, as the second limb sharpens it: after the corrections the estimate is at most one too large.
+pub knuth-below : (W num u2 P2 qhat rhat btop bnext V : ℕ)
+    → (num * 2 ^ 64 + u2) * P2 ≤ W
+    → V < (btop * 2 ^ 64 + bnext + 1) * P2
+    → num ≡ qhat * btop + rhat
+    → qhat * bnext ≤ rhat * 2 ^ 64 + u2
+    → qhat ≤ btop * 2 ^ 64 + bnext + 1
+    → (qhat - 1) * V ≤ W
+knuth-below W num u2 P2 qhat rhat btop bnext V hw hv hn ht hq =
+    let cases : (qhat ≡ 0) ⊎ (1 ≤ qhat) = omega in
+    elim cases [
+      | inl z ↦ rw z omega
+      | inr pos ↦
+          let V2 = btop * 2 ^ 64 + bnext in
+          let g0 : (qhat - 1) * (V2 + 1) + V2 + 1 ≡ qhat * V2 + qhat = grind in
+          let g1 : (qhat * btop + rhat) * 2 ^ 64 ≡ qhat * btop * 2 ^ 64 + rhat * 2 ^ 64 = grind in
+          let g2 : qhat * V2 ≡ qhat * btop * 2 ^ 64 + qhat * bnext = grind in
+          let le2 : (qhat - 1) * (V2 + 1) ≤ num * 2 ^ 64 + u2 =
+            rw hn (omega (ht, hq, g0, g1, g2)) in
+          let a = mul-le-mul_left {m = V} {n = (V2 + 1) * P2} (qhat - 1) (omega hv) in
+          let b = mul-le-mul_right {m = (qhat - 1) * (V2 + 1)} {n = num * 2 ^ 64 + u2} P2 le2 in
+          omega (hw, a, b, mul_assoc (qhat - 1) (V2 + 1) P2)
+    ]
+
+-- Two overflowing subtractions, the second of a borrow of 0 or 1.
+pub sbb-n : (x y c : ℕ)
+    → x < 2 ^ 64
+    → y < 2 ^ 64
+    → c ≤ 1
+    → ((x + 2 ^ 64 - y) % 2 ^ 64 + 2 ^ 64 - c) % 2 ^ 64 + y + c
+      ≡ x + 2 ^ 64 * cond (ltb x y || ltb ((x + 2 ^ 64 - y) % 2 ^ 64) c) 1 0
+sbb-n x y c hx hy hc = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+-- One step of the multiply-subtract loop of Knuth's algorithm D, at limb i + j of an.
+pub knuth-sub-step : (an0 an bn : List ℕ) (i j x y p d bw bw' qhat c : ℕ)
+    → get_elem? an (i + j) ≡ some x
+    → value (take (suc i) bn) ≡ value (take i bn) + y * 2 ^ (64 * i)
+    → p ≡ qhat * y + c
+    → d + p % 2 ^ 64 + bw ≡ x + 2 ^ 64 * bw'
+    → value an + qhat * value (take i bn) * 2 ^ (64 * j) ≡ value an0 + (c + bw) * 2 ^ (64 * (i + j))
+    → value (set an (i + j) d) + qhat * value (take (suc i) bn) * 2 ^ (64 * j)
+      ≡ value an0 + (p / 2 ^ 64 + bw') * 2 ^ (64 * (suc i + j))
+knuth-sub-step an0 an bn i j x y p d bw bw' qhat c hx vb hp hd inv =
+    let Pi = 2 ^ (64 * i) in
+    let Pj = 2 ^ (64 * j) in
+    let R = 2 ^ (64 * (i + j)) in
+    let er : R ≡ Pi * Pj = ap (λ n. 2 ^ n) omega ∙ pow-add 2 (64 * i) (64 * j) in
+    let e2 : 2 ^ (64 * (suc i + j)) ≡ 2 ^ 64 * R =
+      ap (λ n. 2 ^ n) omega ∙ pow-add 2 64 (64 * (i + j)) in
+    let ex : qhat * (value (take i bn) + y * Pi) * Pj
+        ≡ qhat * value (take i bn) * Pj + qhat * y * R =
+      rw er grind in
+    let dm = ap (λ t. t * R) (mod-add-div' p (2 ^ 64)) in
+    let pr = ap (λ t. t * R) hp in
+    let dr = ap (λ t. t * R) hd in
+    rw (e2, vb, ex)
+      (omega (value-set an (i + j) x d hx, dm, pr, dr, inv, mul_assoc (p / 2 ^ 64) (2 ^ 64) R,
+        mul_assoc bw' (2 ^ 64) R))
+
+-- The top limb j + n of the multiply-subtract: what is left of the carry and the borrow is taken there.
+pub knuth-sub-top : (an0 an : List ℕ) (k x d c bw bb Q : ℕ)
+    → get_elem? an k ≡ some x
+    → d + c + bw ≡ x + 2 ^ 64 * bb
+    → value an + Q ≡ value an0 + (c + bw) * 2 ^ (64 * k)
+    → value (set an k d) + Q ≡ value an0 + bb * 2 ^ (64 * suc k)
+knuth-sub-top an0 an k x d c bw bb Q hx hd inv =
+    let R = 2 ^ (64 * k) in
+    let e2 : 2 ^ (64 * suc k) ≡ 2 ^ 64 * R = ap (λ n. 2 ^ n) omega ∙ pow-add 2 64 (64 * k) in
+    rw e2 (omega (value-set an k x d hx, ap (λ t. t * R) hd, inv, mul_assoc bb (2 ^ 64) R))
+
+-- A step of Knuth's algorithm D whose estimate was right: what is left is below the divisor, at place j.
+pub knuth-done0 : (an V Pj L W qhat S : ℕ)
+    → an ≡ L + Pj * W
+    → L < Pj
+    → W < (qhat + 1) * V
+    → S + qhat * V * Pj ≡ an
+    → S < V * Pj
+knuth-done0 an V Pj L W qhat S hs hl hw hS =
+    let m = mul-le-mul_left {m = W + 1} {n = (qhat + 1) * V} Pj (omega hw) in
+    let g1 : Pj * ((qhat + 1) * V) ≡ qhat * V * Pj + V * Pj = grind in
+    let g2 : Pj * (W + 1) ≡ Pj * W + Pj = grind in omega (hs, hl, hS, m, g1, g2)
+
+-- A step whose estimate was one too large: the divisor added back, with the carry out of the top dropped.
+pub knuth-done1 : (an V Pj L W qhat S A2 ovf T : ℕ)
+    → an ≡ L + Pj * W
+    → L < Pj
+    → (qhat - 1) * V ≤ W
+    → S + qhat * V * Pj ≡ an + T
+    → S < T
+    → A2 + ovf * T ≡ S + V * Pj
+    → A2 < T
+    → ovf ≤ 1
+    → (1 ≤ qhat) × (A2 + (qhat - 1) * V * Pj ≡ an) × (A2 < V * Pj)
+knuth-done1 an V Pj L W qhat S A2 ovf T hs hl hb hS hST hA hAT ho =
+    let cases : (qhat ≡ 0) ⊎ (1 ≤ qhat) = omega in
+    elim cases [
+      | inl z ↦ absurd (omega (rw z at hS))
+      | inr pos ↦
+          let g0 : qhat * V * Pj ≡ (qhat - 1) * V * Pj + V * Pj = grind in
+          let lo = mul-le-mul_right {m = (qhat - 1) * V} {n = W} Pj hb in
+          let g1 : W * Pj ≡ Pj * W = mul_comm W Pj in
+          let g2 : (qhat - 1) * V * Pj ≡ (qhat - 1) * V * Pj = refl in
+          let oc : ovf ≡ 1 =
+            let c2 : (ovf ≡ 0) ⊎ (ovf ≡ 1) = omega ho in
+            elim c2 [ inl z ↦ absurd (omega (rw z at hA, hS, g0, lo, g1, hs, hAT)) | inr o ↦ o ] in
+          let a2 : A2 + (qhat - 1) * V * Pj ≡ an = omega (rw oc at hA, hS, g0) in
+          let wl : W < qhat * V =
+            let c3 : (W < qhat * V) ⊎ (qhat * V ≤ W) = omega in
+            elim c3 [
+              | inl l ↦ l
+              | inr ge ↦ absurd (
+                  omega (mul-le-mul_left {m = qhat * V} {n = W} Pj ge, hS, hST, hs,
+                    mul_comm Pj (qhat * V), g1))
+            ] in
+          let m = mul-le-mul_left {m = W + 1} {n = qhat * V} Pj (omega wl) in
+          let g3 : Pj * (qhat * V) ≡ (qhat - 1) * V * Pj + V * Pj = grind in
+          let g4 : Pj * (W + 1) ≡ Pj * W + Pj = grind in (pos, a2, omega (a2, hs, hl, m, g3, g4))
+    ]
+
+-- Limb k is the top one when all above it are zero.
+pub value-top : (l : List ℕ) (k x : ℕ)
+    → get_elem? l k ≡ some x
+    → value (drop (suc k) l) ≡ 0
+    → value l ≡ value (take k l) + x * 2 ^ (64 * k)
+value-top l k x h z =
+    omega (rw (value-drop-elem l k x h, z) at (value-split k l), mul_comm (2 ^ (64 * k)) x)
+
+-- The top three limbs k, k + 1, k + 2, with all above them zero.
+pub value-top3 : (l : List ℕ) (k u2 u1 u0 : ℕ)
+    → get_elem? l k ≡ some u2
+    → get_elem? l (suc k) ≡ some u1
+    → get_elem? l (suc (suc k)) ≡ some u0
+    → value (drop (suc (suc (suc k))) l) ≡ 0
+    → value l ≡ value (take k l) + ((u0 * 2 ^ 64 + u1) * 2 ^ 64 + u2) * 2 ^ (64 * k)
+value-top3 l k u2 u1 u0 h2 h1 h0 z =
+    let d2 = value-drop-elem l k u2 h2 in
+    let d1 = value-drop-elem l (suc k) u1 h1 in
+    let d0 = value-drop-elem l (suc (suc k)) u0 h0 in
+    let w : value (drop k l) ≡ (u0 * 2 ^ 64 + u1) * 2 ^ 64 + u2 = omega (d2, d1, d0, z) in
+    omega (rw w at (value-split k l), mul_comm (2 ^ (64 * k)) ((u0 * 2 ^ 64 + u1) * 2 ^ 64 + u2))
+
+-- The top two limbs k and k + 1.
+pub value-top2 : (l : List ℕ) (k u1 u0 : ℕ)
+    → get_elem? l k ≡ some u1
+    → get_elem? l (suc k) ≡ some u0
+    → value (drop (suc (suc k)) l) ≡ 0
+    → value l ≡ value (take k l) + (u0 * 2 ^ 64 + u1) * 2 ^ (64 * k)
+value-top2 l k u1 u0 h1 h0 z =
+    let d1 = value-drop-elem l k u1 h1 in
+    let d0 = value-drop-elem l (suc k) u0 h0 in
+    let w : value (drop k l) ≡ u0 * 2 ^ 64 + u1 = omega (d1, d0, z) in
+    omega (rw w at (value-split k l), mul_comm (2 ^ (64 * k)) (u0 * 2 ^ 64 + u1))
+
+-- A number below 2^(64·k) has no limb from place k up.
+pub drop-zero-of-lt : (l : List ℕ) (k : ℕ) → value l < 2 ^ (64 * k) → value (drop k l) ≡ 0
+drop-zero-of-lt l k h =
+    let D = value (drop k l) in
+    let cases : (D ≡ 0) ⊎ (1 ≤ D) = omega in
+    elim cases [
+      | inl z ↦ z
+      | inr one ↦
+          absurd (omega (value-split k l, h, mul-le-mul_left {m = 1} {n = D} (2 ^ (64 * k)) one))
+    ]
+
+-- What `leading_zeros` says of a nonzero limb: its top bit is bit 63 - s.
+pub lz-bounds :
+    (x s : ℕ) → log2 x + 1 + s ≡ 64 → 0 < x → (2 ^ (63 - s) ≤ x) × (x < 2 ^ (64 - s)) × (s < 64)
+lz-bounds x s e h =
+    let a : log2 x ≡ 63 - s = omega e in
+    let b : suc (log2 x) ≡ 64 - s = omega e in
+    (rw a at (log2_self-le x h), rw b at (lt-log2_self x), omega e)
+
+-- Limbs below place n stand for less than (top + 1) · 2^(64·n), with top the limb at place n.
+pub value-lt-top : (l : List ℕ) (n t : ℕ)
+    → Limbs l
+    → get_elem? l n ≡ some t
+    → value (drop (suc n) l) ≡ 0
+    → value l < (t + 1) * 2 ^ (64 * n)
+value-lt-top l n t h ht z =
+    let g : (t + 1) * 2 ^ (64 * n) ≡ t * 2 ^ (64 * n) + 2 ^ (64 * n) = grind in
+    omega (value-top l n t ht z, value-take-lt n l h, g)
+
+-- One limb of the remainder's shift back for 0 < s < 64: lo's top bits, and hi's low bits above them.
+pub unshift-limb : (lo hi s : ℕ)
+    → 0 < s
+    → s < 64
+    → lo < 2 ^ 64
+    → bit_or (lo / 2 ^ s) (hi * 2 ^ (64 - s) % 2 ^ 64) * 2 ^ s + lo % 2 ^ s
+      ≡ lo + hi % 2 ^ s * 2 ^ 64
+unshift-limb lo hi s h0 h64 hlo =
+    let k = 64 - s in
+    let e' : 64 ≡ k + s = omega in
+    let e64 : 2 ^ 64 ≡ 2 ^ k * 2 ^ s = ap (λ n. 2 ^ n) e' ∙ pow-add 2 k s in
+    let ms = mod-shift hi k s omega in
+    let lt : lo / 2 ^ s < 2 ^ k =
+      (div-lt_iff_lt-mul {k = 2 ^ s} {x = lo} {y = 2 ^ k} omega).1 (rw e64 at hlo) in
+    let o = or-disjoint (hi % 2 ^ s) (lo / 2 ^ s) k lt in
+    let g : (hi % 2 ^ s * 2 ^ k + lo / 2 ^ s) * 2 ^ s
+        ≡ hi % 2 ^ s * (2 ^ k * 2 ^ s) + lo / 2 ^ s * 2 ^ s =
+      grind in
+    rw (ms, bit_or_comm (lo / 2 ^ s) (hi % 2 ^ s * 2 ^ k), o, g, ← e64)
+      (omega (div-add-mod' lo (2 ^ s)))
+
+-- One step of the shift back: r gets limb i, and the low bits of an's limb i + 1 wait for the next.
+pub unshift-step : (r an : List ℕ) (i s v lo hi c0 : ℕ)
+    → i < length r
+    → get_elem? an i ≡ some lo
+    → get_elem? an (suc i) ≡ some hi
+    → v * 2 ^ s + lo % 2 ^ s ≡ lo + hi % 2 ^ s * 2 ^ 64
+    → value (take i r) * 2 ^ s + c0 ≡ value (take i an) + lo % 2 ^ s * 2 ^ (64 * i)
+    → value (take (suc i) (set r i v)) * 2 ^ s + c0
+      ≡ value (take (suc i) an) + hi % 2 ^ s * 2 ^ (64 * suc i)
+unshift-step r an i s v lo hi c0 hr hlo hhi hv inv =
+    let Pi = 2 ^ (64 * i) in
+    let tr = value-take-elem (set r i v) i v (get-set-same r i v hr) in
+    let ts : take i (set r i v) ≡ take i r = take-set_of_le i r i v omega in
+    let ta = value-take-elem an i lo hlo in
+    let e2 : 2 ^ (64 * suc i) ≡ 2 ^ 64 * Pi = ap (λ n. 2 ^ n) omega ∙ pow-add 2 64 (64 * i) in
+    let g1 : (value (take i r) + v * Pi) * 2 ^ s ≡ value (take i r) * 2 ^ s + v * 2 ^ s * Pi =
+      grind in
+    let g2 : hi % 2 ^ s * (2 ^ 64 * Pi) ≡ hi % 2 ^ s * 2 ^ 64 * Pi =
+      sym (mul_assoc (hi % 2 ^ s) (2 ^ 64) Pi) in
+    rw (tr, ts, ta, e2, g1, g2) (omega (inv, ap (λ t. t * Pi) hv))
+
+-- Normalizing makes the divisor's top limb at least 2^63.
+pub norm-top : (vb t0 btop s P : ℕ)
+    → t0 * P ≤ vb
+    → 2 ^ (63 - s) ≤ t0
+    → s < 64
+    → vb * 2 ^ s < (btop + 1) * P
+    → 2 ^ 63 ≤ btop
+norm-top vb t0 btop s P hb ht hs hv =
+    let e' : 63 - s + s ≡ 63 = omega in
+    let e : 2 ^ (63 - s) * 2 ^ s ≡ 2 ^ 63 = sym (pow-add 2 (63 - s) s) ∙ ap (λ n. 2 ^ n) e' in
+    let a = mul-le-mul_right {m = 2 ^ (63 - s)} {n = t0} (2 ^ s) ht in
+    let b = mul-le-mul_right {m = 2 ^ 63} {n = t0 * 2 ^ s} P (omega (a, e)) in
+    let c = mul-le-mul_right {m = t0 * P} {n = vb} (2 ^ s) hb in
+    let g : t0 * 2 ^ s * P ≡ t0 * P * 2 ^ s = mul_right_comm t0 (2 ^ s) P in
+    let cases : (2 ^ 63 ≤ btop) ⊎ (btop + 1 ≤ 2 ^ 63) = omega in
+    elim cases [
+      | inl ok ↦ ok
+      | inr lo ↦ absurd (omega (b, c, g, hv, mul-le-mul_right {m = btop + 1} {n = 2 ^ 63} P lo))
+    ]
+
+-- Shifting the divisor left by its top limb's leading zeros loses nothing.
+pub norm-fits :
+    (vb t0 s P : ℕ) → vb < (t0 + 1) * P → t0 < 2 ^ (64 - s) → s < 64 → vb * 2 ^ s < 2 ^ 64 * P
+norm-fits vb t0 s P hv ht hs =
+    let e' : 64 - s + s ≡ 64 = omega in
+    let e : 2 ^ (64 - s) * 2 ^ s ≡ 2 ^ 64 = sym (pow-add 2 (64 - s) s) ∙ ap (λ n. 2 ^ n) e' in
+    let a =
+      mul-le-mul_right {m = (t0 + 1) * P} {n = 2 ^ (64 - s) * P} (2 ^ s)
+        (mul-le-mul_right {m = t0 + 1} {n = 2 ^ (64 - s)} P (omega ht)) in
+    let p = mul-lt-mul_of_pos_right {m = vb} {n = (t0 + 1) * P} {k = 2 ^ s} hv omega in
+    let g : 2 ^ (64 - s) * P * 2 ^ s ≡ 2 ^ 64 * P =
+      mul_right_comm (2 ^ (64 - s)) P (2 ^ s) ∙ ap (λ t. t * P) e in
+    omega (a, p, g)
+
+-- Before the first step, the shifted dividend is below the divisor at place m = length a + 1 - n.
+pub init-bound : (va vb la n s : ℕ)
+    → va < 2 ^ (64 * la)
+    → 2 ^ (64 * (n - 1)) ≤ vb
+    → n ≤ la
+    → 0 < n
+    → va * 2 ^ s < vb * 2 ^ s * 2 ^ (64 * (la + 1 - n))
+init-bound va vb la n s ha hb hn h0 =
+    let e : 2 ^ (64 * (n - 1)) * 2 ^ (64 * (la + 1 - n)) ≡ 2 ^ (64 * la) =
+      sym (pow-add 2 (64 * (n - 1)) (64 * (la + 1 - n))) ∙ ap (λ k. 2 ^ k) omega in
+    let a = mul-le-mul_right {m = 2 ^ (64 * (n - 1))} {n = vb} (2 ^ (64 * (la + 1 - n))) hb in
+    let lt : va < vb * 2 ^ (64 * (la + 1 - n)) = omega (ha, a, e) in
+    let p =
+      mul-lt-mul_of_pos_right {m = va} {n = vb * 2 ^ (64 * (la + 1 - n))} {k = 2 ^ s} lt omega in
+    rw (mul_right_comm vb (2 ^ s) (2 ^ (64 * (la + 1 - n)))) p
+
+-- The remainder's top limb is at most the divisor's: so the first estimate is at most 2^64 + 1.
+pub top-le :
+    (W V u0 btop P : ℕ) → u0 * (2 ^ 64 * P) ≤ W → W < V * 2 ^ 64 → V < (btop + 1) * P → u0 ≤ btop
+top-le W V u0 btop P hw hW hV =
+    let cases : (u0 ≤ btop) ⊎ (btop + 1 ≤ u0) = omega in
+    elim cases [
+      | inl ok ↦ ok
+      | inr hi ↦
+          let a = mul-le-mul_right {m = btop + 1} {n = u0} (2 ^ 64 * P) hi in
+          let b = mul-lt-mul_of_pos_right {m = V} {n = (btop + 1) * P} {k = 2 ^ 64} hV omega in
+          let g : (btop + 1) * P * 2 ^ 64 ≡ (btop + 1) * (2 ^ 64 * P) = grind in
+          absurd (omega (a, b, g, hw, hW))
+    ]
+
+pub qhat-first :
+    (num btop : ℕ) → num ≤ btop * 2 ^ 64 + 2 ^ 64 - 1 → 2 ^ 63 ≤ btop → num / btop ≤ 2 ^ 64 + 1
+qhat-first num btop h hb =
+    let lt =
+      (div-lt_iff_lt-mul {k = btop} {x = num} {y = 2 ^ 64 + 2} (omega hb)).1 (omega (h, hb)) in
+    omega lt
+
+-- The limb that `get_elem?` finds is the one `get_or` gives.
+pub get-or-some : (l : List ℕ) (k x : ℕ) → get_elem? l k ≡ some x → get_or l k 0 ≡ x
+get-or-some [] k x h = absurd (omega (ap is-some h))
+get-or-some (y ∷ ys) zero x h = omega (ap unsome h)
+get-or-some (y ∷ ys) (suc k) x h = get-or-some ys k x h
+
+-- In `add_shifted`, the place written stays inside `acc`: x's limbs fit there, and so does a carry out.
+pub shifted-in : (acc0 acc x : List ℕ) (s i : ℕ) (c : Bool)
+    → trimmed x
+    → value acc0 + value x * 2 ^ (64 * s) < 2 ^ (64 * length acc0)
+    → length acc ≡ length acc0
+    → value acc + cond c 1 0 * 2 ^ (64 * (s + i)) ≡ value acc0 + value (take i x) * 2 ^ (64 * s)
+    → (i < length x) ⊎ (c ≡ true)
+    → s + i < length acc
+shifted-in acc0 acc x s i c tx fits len inv h = elim h [
+    inl lt ↦ omega (shifted-fits x s (length acc0) (value acc0) tx fits (omega lt), len, lt)
+  | inr hc ↦
+      let P = 2 ^ (64 * s) in
+      let W = value acc0 + value (take i x) * P in
+      let m = mul-le-mul_right {m = value (take i x)} {n = value x} P (value-take-le i x) in
+      let e : value acc + 2 ^ (64 * (s + i)) ≡ W = omega (rw hc at inv) in
+      omega (carry-fits (value acc) W (s + i) (length acc0) e (omega (fits, m)), len) ]
+
+-- A number of zero has zero above any place.
+pub value-zero-drop : (l : List ℕ) (k : ℕ) → value l ≡ 0 → value (drop k l) ≡ 0
+value-zero-drop l zero h = h
+value-zero-drop [] (suc k) h = refl
+value-zero-drop (x ∷ r) (suc k) h = value-zero-drop r k (omega h)
+
+-- Two strict bounds multiply.
+pub mul-lt-both : (x y p q : ℕ) → x < p → y < q → x * y < p * q
+mul-lt-both x y p q hx hy =
+    let a = mul-le-mul_right {m = x} {n = p} y (omega hx) in
+    let b = mul-le-mul_left {m = suc y} {n = q} p (omega hy) in
+    omega (a, b, mul-suc p y)
+
+-- A product of numbers of n and k limbs fits in n + k limbs.
+pub prod-fits : (x y : List ℕ) (n : ℕ)
+    → Limbs x
+    → Limbs y
+    → length x + length y ≤ n
+    → value x * value y < 2 ^ (64 * n)
+prod-fits x y n hx hy h =
+    let lt = mul-lt-both (value x) (value y) _ _ (value-lt x hx) (value-lt y hy) in
+    let e = pow-add 2 (64 * length x) (64 * length y) in
+    let p = pow-le-pow_right {n = 2} omega {i = 64 * length x + 64 * length y} {j = 64 * n} (omega h) in
+    omega (lt, e, p)
+
+-- The pieces of `mul_limbs`'s unbalanced loop: limbs i..e of a, times b, added at place i.
+pub piece-add : (out a b p : List ℕ) (i e : ℕ)
+    → i ≤ e
+    → value out ≡ value (take i a) * value b
+    → value p ≡ value (drop i (take e a)) * value b
+    → value out + value p * 2 ^ (64 * i) ≡ value (take e a) * value b
+piece-add out a b p i e h ho hp =
+    let tt : take i (take e a) ≡ take i a = take-take i e a ∙ ap (λ n. take n a) (omega h) in
+    let s = rw tt at (value-split i (take e a)) in
+    rw (ho, hp, s) grind
+
+pub piece-fits : (out a b p : List ℕ) (i e : ℕ)
+    → Limbs a
+    → Limbs b
+    → i ≤ e
+    → e ≤ length a
+    → length out ≡ length a + length b
+    → value out ≡ value (take i a) * value b
+    → value p ≡ value (drop i (take e a)) * value b
+    → value out + value p * 2 ^ (64 * i) < 2 ^ (64 * length out)
+piece-fits out a b p i e ha hb h he hl ho hp =
+    let m = mul-le-mul_right {m = value (take e a)} {n = value a} (value b) (value-take-le e a) in
+    rw (piece-add out a b p i e h ho hp) (omega (m, prod-fits a b (length out) ha hb (omega hl)))
+
+-- Karatsuba's three pieces, added at places 0, m and 2m, each stay below a bound on the product.
+pub kara-fits : (A0 A1 B0 B1 M L : ℕ)
+    → (A0 + M * A1) * (B0 + M * B1) < L
+    → (A0 * B0 ≤ (A0 + A1) * (B0 + B1))
+      × (A1 * B1 ≤ (A0 + A1) * (B0 + B1) - A0 * B0)
+      × (A0 * B0 < L)
+      × (A0 * B0 + ((A0 + A1) * (B0 + B1) - A0 * B0 - A1 * B1) * M < L)
+      × (A0 * B0 + ((A0 + A1) * (B0 + B1) - A0 * B0 - A1 * B1) * M + A1 * B1 * (M * M) < L)
+      × (A0 * B0 + ((A0 + A1) * (B0 + B1) - A0 * B0 - A1 * B1) * M + A1 * B1 * (M * M)
+         ≡ (A0 + M * A1) * (B0 + M * B1))
+kara-fits A0 A1 B0 B1 M L h =
+    let x : (A0 + A1) * (B0 + B1) ≡ A0 * B0 + A0 * B1 + A1 * B0 + A1 * B1 = grind in
+    let k = karatsuba A0 A1 B0 B1 M in
+    (omega x, omega x, omega (k, h), omega (k, h), omega (k, h), sym k)
+
+-- What a slice iterator yields: the limb at place k, with the rest after it.
+pub drop-cons : (l : List ℕ) (k y : ℕ) (t : List ℕ)
+    → drop k l ≡ y ∷ t
+    → (drop (suc k) l ≡ t) × (get_elem? l k ≡ some y) × (k < length l)
+drop-cons [] zero y t h = absurd (omega (ap length h))
+drop-cons [] (suc k) y t h = absurd (omega (ap length h))
+drop-cons (x ∷ r) zero y t h =
+    (ap (drop 1) h, ap some (ap (λ l. get_or l 0 0) h), omega)
+drop-cons (x ∷ r) (suc k) y t h =
+    let ih = drop-cons r k y t h in
+    (ih.0, ih.1, omega (ih.2))
+
+-- An iterator that is done has passed every limb.
+pub drop-nil : (l : List ℕ) (k : ℕ) → drop k l ≡ [] → length l ≤ k
+drop-nil [] k h = omega
+drop-nil (x ∷ r) zero h = absurd (omega (ap length h))
+drop-nil (x ∷ r) (suc k) h = omega (drop-nil r k h)
+
+-- One step of `shl_bits`: the shifted limb goes out, its high bits carry to the next place.
+pub shl-step : (out a : List ℕ) (k x v c c' s : ℕ)
+    → get_elem? a k ≡ some x
+    → length out ≡ k
+    → v + 2 ^ 64 * c' ≡ x * 2 ^ s + c
+    → value out + c * 2 ^ (64 * k) ≡ value (take k a) * 2 ^ s
+    → value (out ++ [ v ]) + c' * 2 ^ (64 * suc k) ≡ value (take (suc k) a) * 2 ^ s
+shl-step out a k x v c c' s hx hl h inv =
+    let P = 2 ^ (64 * k) in
+    let e : 64 * suc k ≡ 64 + 64 * k = omega in
+    let m = ap (λ t. t * P) h in
+    let g : (value (take k a) + x * P) * 2 ^ s ≡ value (take k a) * 2 ^ s + x * 2 ^ s * P = grind in
+    let g2 : (v + 2 ^ 64 * c') * P ≡ v * P + c' * (2 ^ 64 * P) = grind in
+    let g3 : (x * 2 ^ s + c) * P ≡ x * 2 ^ s * P + c * P = grind in
+    rw (value-snoc out v, hl, value-take-elem a k x hx, e, pow-add 2 64 (64 * k)) (omega (m, inv, g, g2, g3))
+
+-- A carry at place P that leaves the sum below P is zero.
+pub carry-zero : (V c P W : ℕ) → V + c * P ≡ W → W < P → c ≡ 0
+carry-zero V zero P W h lt = refl
+carry-zero V (suc c) P W h lt = absurd (omega (h, lt, mul_comm (suc c) P, mul-suc P c))
+
+-- A list's number lies between its top limb and one more, at the top place.
+pub top1-bounds : (l : List ℕ) (n t : ℕ)
+    → Limbs l
+    → length l ≡ n
+    → 0 < n
+    → get_elem? l (n - 1) ≡ some t
+    → (t * 2 ^ (64 * (n - 1)) ≤ value l) × (value l < (t + 1) * 2 ^ (64 * (n - 1)))
+top1-bounds l n t hl len pos h =
+    let e : suc (n - 1) ≡ length l = omega (len, pos) in
+    let d : value (drop (suc (n - 1)) l) ≡ 0 = rw e (ap value (drop-length l)) in
+    (omega (value-top l (n - 1) t h d), value-lt-top l (n - 1) t hl h d)
+
+-- The same with the top two limbs.
+pub top2-bounds : (l : List ℕ) (n hi lo : ℕ)
+    → Limbs l
+    → length l ≡ n
+    → 2 ≤ n
+    → get_elem? l (n - 1) ≡ some hi
+    → get_elem? l (n - 2) ≡ some lo
+    → ((hi * 2 ^ 64 + lo) * 2 ^ (64 * (n - 2)) ≤ value l)
+      × (value l < (hi * 2 ^ 64 + lo + 1) * 2 ^ (64 * (n - 2)))
+top2-bounds l n hi lo hl len two hh ho =
+    let k = n - 2 in
+    let P = 2 ^ (64 * k) in
+    let e1 : suc k ≡ n - 1 = omega two in
+    let e2 : suc (suc k) ≡ length l = omega (len, two) in
+    let d : value (drop (suc (suc k)) l) ≡ 0 = rw e2 (ap value (drop-length l)) in
+    let v = value-top2 l k lo hi ho (rw e1 hh) d in
+    let t = value-take-lt k l hl in
+    let g : (hi * 2 ^ 64 + lo + 1) * P ≡ (hi * 2 ^ 64 + lo) * P + P = grind in
+    (omega v, omega (v, t, g))
+
+-- Indexing past a drop.
+pub get-drop : (l : List ℕ) (j k : ℕ) → get_elem? (drop j l) k ≡ get_elem? l (j + k)
+get-drop l zero k = let e : 0 + k ≡ k = omega in rw e refl
+get-drop [] (suc j) k = refl
+get-drop (x ∷ r) (suc j) k = let e : suc j + k ≡ suc (j + k) = omega in rw e (get-drop r j k)
+
+-- The window an[j..] of the division: its top three limbs, then the rest.
+pub window3 : (an : List ℕ) (j n u0 u1 : ℕ)
+    → 2 ≤ n
+    → j + n < length an
+    → get_elem? an (j + n) ≡ some u0
+    → get_elem? an (j + n - 1) ≡ some u1
+    → value (drop (j + n + 1) an) ≡ 0
+    → value (drop j an)
+      ≡ ((u0 * 2 ^ 64 + u1) * 2 ^ 64 + get_or an (j + n - 2) 0) * 2 ^ (64 * (n - 2))
+        + value (take (n - 2) (drop j an))
+window3 an j n u0 u1 two lt h0 h1 z =
+    let k = n - 2 in
+    let l = drop j an in
+    let e0 : j + suc (suc k) ≡ j + n = omega two in
+    let e1 : j + suc k ≡ j + n - 1 = omega two in
+    let e2 : j + k ≡ j + n - 2 = omega two in
+    let e3 : j + suc (suc (suc k)) ≡ j + n + 1 = omega two in
+    let g0 : get_elem? l (suc (suc k)) ≡ some u0 = rw (get-drop an j (suc (suc k)), e0) h0 in
+    let g1 : get_elem? l (suc k) ≡ some u1 = rw (get-drop an j (suc k), e1) h1 in
+    let g2 : get_elem? l k ≡ some (get_or an (j + n - 2) 0) =
+      rw (get-drop an j k, e2) (get_elem?-eq-get_or an 0 {n = j + n - 2} (omega lt)) in
+    let d : value (drop (suc (suc (suc k))) l) ≡ 0 = rw (drop-drop (suc (suc (suc k))) j an, e3) z in
+    omega (value-top3 l k (get_or an (j + n - 2) 0) u1 u0 g2 g1 g0 d)
+
+-- Below bn at place j + 1, the window an[j..] is below bn · 2⁶⁴.
+pub window-lt : (an : List ℕ) (j V : ℕ) → value an < V * 2 ^ (64 * suc j) → value (drop j an) < V * 2 ^ 64
+window-lt an j V h =
+    let P = 2 ^ (64 * j) in
+    let e : 64 * suc j ≡ 64 + 64 * j = omega in
+    let g : V * 2 ^ (64 + 64 * j) ≡ P * (V * 2 ^ 64) = rw (pow-add 2 64 (64 * j)) grind in
+    let h' = rw (e, g) at h in
+    lt_of_mul-lt-mul_left P (omega (value-split j an, h'))
+
+-- The first estimate: num / btop is at most 2⁶⁴ + 1, and one more than it times bn exceeds the window.
+pub qhat-init : (W V num u0 u1 u2 R P2 btop bnext : ℕ)
+    → W ≡ (num * 2 ^ 64 + u2) * P2 + R
+    → R < P2
+    → u2 < 2 ^ 64
+    → num ≡ u0 * 2 ^ 64 + u1
+    → u1 < 2 ^ 64
+    → W < V * 2 ^ 64
+    → (btop * 2 ^ 64 + bnext) * P2 ≤ V
+    → V < (btop * 2 ^ 64 + bnext + 1) * P2
+    → bnext < 2 ^ 64
+    → 2 ^ 63 ≤ btop
+    → (num / btop ≤ 2 ^ 64 + 1) × (W < (num / btop + 1) * V)
+qhat-init W V num u0 u1 u2 R P2 btop bnext hw hr hu2 hn hu1 hwv hv0 hv1 hb hbt =
+    let P = 2 ^ 64 * P2 in
+    let g1 : (num * 2 ^ 64 + u2) * P2 ≡ num * P + u2 * P2 = grind in
+    let m1 = mul-le-mul_right {m = u2 + 1} {n = 2 ^ 64} P2 (omega hu2) in
+    let g2 : (u2 + 1) * P2 ≡ u2 * P2 + P2 = grind in
+    let rest : u2 * P2 + R < P = omega (m1, g2, hr) in
+    let g3 : btop * P ≡ btop * 2 ^ 64 * P2 = grind in
+    let m3 = mul-le-mul_right {m = btop * 2 ^ 64} {n = btop * 2 ^ 64 + bnext} P2 omega in
+    let above = knuth-above W num (u2 * P2 + R) P btop V (omega (hw, g1)) rest (omega (g3, m3, hv0)) (omega hbt) in
+    let g4 : num * P ≡ u0 * (2 ^ 64 * P) + u1 * P = rw hn grind in
+    let m5 = mul-le-mul_right {m = btop * 2 ^ 64 + bnext + 1} {n = (btop + 1) * 2 ^ 64} P2 (omega hb) in
+    let g5 : (btop + 1) * 2 ^ 64 * P2 ≡ (btop + 1) * P = grind in
+    let u0le = top-le W V u0 btop P (omega (hw, g1, g4)) hwv (omega (hv1, m5, g5)) in
+    (qhat-first num btop (omega (hn, u0le, hu1)) hbt, above)
+
+-- Below bn · 2^(64 (j + 1)), with bn below 2^(64 n), nothing is left from place j + n + 1 up.
+pub an-top-zero : (an : List ℕ) (V n j : ℕ)
+    → V < 2 ^ (64 * n)
+    → value an < V * 2 ^ (64 * suc j)
+    → value (drop (j + n + 1) an) ≡ 0
+an-top-zero an V n j hv h =
+    let X = 2 ^ (64 * suc j) in
+    let m = mul-le-mul_right {m = V} {n = 2 ^ (64 * n)} X (omega hv) in
+    let e : 64 * (j + n + 1) ≡ 64 * n + 64 * suc j = omega in
+    let p = pow-add 2 (64 * n) (64 * suc j) in
+    drop-zero-of-lt an (j + n + 1) (rw e (omega (h, m, p)))
+
+pub limbs-drop : (l : List ℕ) (j : ℕ) → Limbs l → Limbs (drop j l)
+limbs-drop l j h i x e = h (j + i) x (rw (get-drop l j i) at e)
+
+pub limbs-get-or : (l : List ℕ) (k : ℕ) → Limbs l → get_or l k 0 < 2 ^ 64
+limbs-get-or [] k h = omega
+limbs-get-or (x ∷ r) zero h = h zero x refl
+limbs-get-or (x ∷ r) (suc k) h = limbs-get-or r k (limbs-rest x r h)
+
+pub pos-of-lt-mul : (x q y : ℕ) → x < q * y → 1 ≤ q
+pos-of-lt-mul x zero y h = absurd (omega h)
+pos-of-lt-mul x (suc q) y h = omega
+
+-- Lowering the estimate by one moves btop into the remainder.
+pub qhat-dec : (num q b r : ℕ) → 1 ≤ q → num ≡ q * b + r → num ≡ (q - 1) * b + (r + b)
+qhat-dec num zero b r h e = absurd (omega h)
+qhat-dec num (suc q) b r h e =
+    let g : suc q * b ≡ q * b + b = grind in
+    let e2 : suc q - 1 ≡ q = omega in
+    rw e2 (omega (e, g))
+
+-- An estimate of 2⁶⁴ or more is too large for a window below bn · 2⁶⁴.
+pub big-q : (W V q : ℕ) → W < V * 2 ^ 64 → 2 ^ 64 ≤ q → W < q * V
+big-q W V q h hq = omega (h, mul-le-mul_right {m = 2 ^ 64} {n = q} V hq, mul_comm V (2 ^ 64))
+
+-- Once rhat reached 2⁶⁴, the second test cannot fail.
+pub small-prod : (q y r u : ℕ) → q ≤ 2 ^ 64 → y < 2 ^ 64 → 2 ^ 64 ≤ r → q * y ≤ r * 2 ^ 64 + u
+small-prod q y r u hq hy hr = omega (mul-le-mul_right {m = q} {n = 2 ^ 64} y hq, hy, hr)
+
+-- With qhat ≤ 2⁶⁴, the carry of qhat · y + c fits a limb.
+pub carry-bound : (q y c : ℕ) → q ≤ 2 ^ 64 → y < 2 ^ 64 → c < 2 ^ 64 → (q * y + c) / 2 ^ 64 < 2 ^ 64
+carry-bound q y c hq hy hc =
+    (div-lt_iff_lt-mul {k = 2 ^ 64} {x = q * y + c} {y = 2 ^ 64} omega).1
+      (omega (mul-le-mul_right {m = q} {n = 2 ^ 64} y hq, hy, hc))
+
+-- The top limb of the multiply-subtract: carry and borrow come off an[j + n], and what is still owed is the
+-- borrow out at place j + n + 1.
+pub top-sub : (an0 an : List ℕ) (j n x c bw d1 d2 : ℕ) (b1 b2 : Bool) (Q : ℕ)
+    → get_elem? an (j + n) ≡ some x
+    → x < 2 ^ 64
+    → c < 2 ^ 64
+    → bw ≤ 1
+    → d1 ≡ (x + 2 ^ 64 - c) % 2 ^ 64
+    → b1 ≡ ltb x c
+    → d2 ≡ (d1 + 2 ^ 64 - bw) % 2 ^ 64
+    → b2 ≡ ltb d1 bw
+    → value an + Q ≡ value an0 + (c + bw) * 2 ^ (64 * (n + j))
+    → value (set an (j + n) d2) + Q ≡ value an0 + cond (b1 || b2) 1 0 * 2 ^ (64 * (j + n + 1))
+top-sub an0 an j n x c bw d1 d2 b1 b2 Q hx hx' hc hbw hd1 hb1 hd2 hb2 inv =
+    let step : d2 + c + bw ≡ x + 2 ^ 64 * cond (b1 || b2) 1 0 =
+      rw (hd2, hb1, hb2, hd1) (sbb-n x c bw hx' hc hbw) in
+    let e1 : n + j ≡ j + n = omega in
+    let e2 : suc (j + n) ≡ j + n + 1 = omega in
+    rw (sym e2) (knuth-sub-top an0 an (j + n) x d2 c bw (cond (b1 || b2) 1 0) Q hx step (rw e1 at inv))
+
+-- Adding the add-back's carry to the top limb, with the wrap as the overflow at the next place.
+pub top-add : (l : List ℕ) (k x c : ℕ)
+    → get_elem? l k ≡ some x
+    → value (set l k ((x + c) % 2 ^ 64)) + (x + c) / 2 ^ 64 * 2 ^ (64 * suc k) ≡ value l + c * 2 ^ (64 * k)
+top-add l k x c h =
+    let P = 2 ^ (64 * k) in
+    let e : 64 * suc k ≡ 64 + 64 * k = omega in
+    let s = value-set l k x ((x + c) % 2 ^ 64) h in
+    let d = div-add-mod' (x + c) (2 ^ 64) in
+    let m = ap (λ t. t * P) d in
+    let g : (x + c) / 2 ^ 64 * (2 ^ 64 * P) ≡ (x + c) / 2 ^ 64 * 2 ^ 64 * P = grind in
+    let g2 : ((x + c) / 2 ^ 64 * 2 ^ 64 + (x + c) % 2 ^ 64) * P ≡ (x + c) / 2 ^ 64 * 2 ^ 64 * P + (x + c) % 2 ^ 64 * P = grind in
+    let g3 : (x + c) * P ≡ x * P + c * P = grind in
+    rw (e, pow-add 2 64 (64 * k)) (omega (s, m, g, g2, g3))
+
+-- A positive amount owed means qhat was positive.
+pub q-pos : (S q X an0 T : ℕ) → S + q * X ≡ an0 + T → S < T → 1 ≤ q
+q-pos S zero X an0 T h lt = absurd (omega (h, lt))
+q-pos S (suc q) X an0 T h lt = omega
+
+-- What the step subtracts stays below bn at place j + 1, so the digit fits a limb.
+pub q-lt : (S q V j an0 : ℕ) → S + q * V * 2 ^ (64 * j) ≡ an0 → an0 < V * 2 ^ (64 * suc j) → q < 2 ^ 64
+q-lt S q V j an0 h lt =
+    let P = 2 ^ (64 * j) in
+    let e : 64 * suc j ≡ 64 + 64 * j = omega in
+    let g1 : V * (2 ^ 64 * P) ≡ 2 ^ 64 * (V * P) = grind in
+    let g2 : q * V * P ≡ q * (V * P) = grind in
+    lt_of_mul-lt-mul_right (V * P) (omega (h, rw (e, pow-add 2 64 (64 * j), g1) at lt, g2))
+
+-- Zero limbs below place j + 1 are zero below place j, and limb j is zero.
+pub zero-of-take : (l : List ℕ) (j z : ℕ) → value (take (suc j) l) ≡ 0 → get_elem? l j ≡ some z → (value (take j l) ≡ 0) × (z ≡ 0)
+zero-of-take l j z h e =
+    let t = value-take-elem l j z e in
+    let p = pow-le-pow_right {n = 2} omega {i = 0} {j = 64 * j} omega in
+    let m = mul-le-mul_left {m = 1} {n = 2 ^ (64 * j)} z p in
+    (omega (t, h), omega (t, h, m))
+
+-- Closing step j: an + q · bn keeps its value, with qhat · bn moved from an to q at place j.
+pub j-step : (An qf V P an0 vq vq' A : ℕ)
+    → vq' ≡ vq + qf * P
+    → An + qf * V * P ≡ an0
+    → an0 + vq * V ≡ A
+    → An + vq' * V ≡ A
+j-step An qf V P an0 vq vq' A h1 h2 h3 =
+    let g : (vq + qf * P) * V ≡ vq * V + qf * V * P = grind in
+    rw h1 (omega (g, h2, h3))
+
+-- Nothing from place k up means limb k is zero.
+pub get-or-zero-of-drop : (l : List ℕ) (k : ℕ) → value (drop k l) ≡ 0 → get_or l k 0 ≡ 0
+get-or-zero-of-drop [] k h = refl
+get-or-zero-of-drop (x ∷ r) zero h = omega h
+get-or-zero-of-drop (x ∷ r) (suc k) h = get-or-zero-of-drop r k h
+
+-- Cancelling the normalization: R · 2^s + c = A · 2^s - Y · 2^s with c < 2^s forces c = 0.
+pub cancel-pow : (R c Y A X : ℕ) → c < X → R * X + c + Y * X ≡ A * X → (R + Y ≡ A) × (c ≡ 0)
+cancel-pow R c Y A X hc h =
+    let K = R + Y in
+    let g : K * X ≡ R * X + Y * X = grind in
+    let e : K * X + c ≡ A * X = omega (g, h) in
+    let g1 : (K + 1) * X ≡ K * X + X = grind in
+    let g2 : (A + 1) * X ≡ A * X + X = grind in
+    let tri : (K + 1 ≤ A) ⊎ ((A + 1 ≤ K) ⊎ (K ≡ A)) = omega in
+    elim tri [
+      inl lt ↦ absurd (omega (e, hc, g1, mul-le-mul_right {m = K + 1} {n = A} X lt))
+    | inr rest ↦
+        elim rest [
+          inl gt ↦ absurd (omega (e, hc, g2, mul-le-mul_right {m = A + 1} {n = K} X gt))
+        | inr eq ↦ (eq, omega (rw eq at e)) ] ]
+
+-- With limb n zero, the shifted-back r is an[..n] / 2^s exactly.
+pub unshift-done : (r an : List ℕ) (n s c Q B A : ℕ)
+    → value (take n r) * 2 ^ s + c ≡ value (take n an) + get_or an n 0 % 2 ^ s * 2 ^ (64 * n)
+    → c < 2 ^ s
+    → value an < 2 ^ (64 * n)
+    → value an + Q * (B * 2 ^ s) ≡ A * 2 ^ s
+    → (value (take n r) + Q * B ≡ A) × (value (take n r) * 2 ^ s ≡ value an)
+unshift-done r an n s c Q B A inv hc lt h =
+    let dz = drop-zero-of-lt an n lt in
+    let vt : value an ≡ value (take n an) = omega (rw dz at (value-split n an)) in
+    let z = get-or-zero-of-drop an n dz in
+    let inv0 : value (take n r) * 2 ^ s + c ≡ value an + 0 * 2 ^ (64 * n) = rw (z, zero-mod (2 ^ s), ← vt) at inv in
+    let inv' : value (take n r) * 2 ^ s + c ≡ value an = omega inv0 in
+    let g : Q * (B * 2 ^ s) ≡ Q * B * 2 ^ s = grind in
+    let cp = cancel-pow (value (take n r)) c (Q * B) A (2 ^ s) hc (omega (inv', h, g)) in
+    (cp.0, omega (inv', cp.1))

@@ -42,7 +42,8 @@ than checking once:
   with a call-by-need machine where Lean substitutes.
 - 🛡️ **Proved memory-safe.** Rattle proves the compiled binary free of memory errors and undefined behavior: no
   segfault, no buffer overflow, no use-after-free, by proof rather than by testing. No `unsafe`, no dependencies.
-  Its big-number addition is proved correct too, for every input: the first of the kernel's functional proofs.
+  Its big-number arithmetic on limbs (addition, comparison, subtraction, multiplication, division) is proved correct
+  too, for every input: the first of the kernel's functional proofs.
 
 | Lean's own checker vs lll (same machine, one thread) | `leanchecker` | lll | |
 |---|---:|---:|---:|

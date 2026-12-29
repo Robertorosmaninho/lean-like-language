@@ -9,6 +9,7 @@ mod proofs ⦃this_target : ThisTarget⦄ where
 pub mod Limbs
 pub mod Cmp
 pub mod Sub
+pub mod Mul
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 

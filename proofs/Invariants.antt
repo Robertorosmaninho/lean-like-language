@@ -7,7 +7,8 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.lll.crate.given use
-    limbs-add_long-given, limbs-cmp_limbs-given, limbs-sub_in_place-given
+    limbs-add_long-given, limbs-cmp_limbs-given, limbs-sub_in_place-given, limbs-trim-given, limbs-add_shifted-given,
+    limbs-mul_school-given, limbs-mul_limbs-given, limbs-mul_limbs-size-type
 from Rattle.lll.specs use value
 from Rattle.lll.crate.proofs.Limbs use Limbs
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌%◌, ◌<◌, ◌≤◌
@@ -44,3 +45,53 @@ limbs-sub_in_place = record {
        ≡ value now.args.a.old + cond now.borrow 1 0 * 2 ^ (64 * now.i));
   loop-i-measure = λ now. length now.a - now.i;
 }
+
+-- Popping zero limbs leaves the number.
+abbrev pub limbs-trim {𝓁} : limbs-trim-given {𝓁, _}
+limbs-trim = record {
+  loop-v = λ now. value now.v.old ≡ value now.args.v.old;
+  loop-v-measure = λ now. length now.v;
+}
+
+-- After i limbs of x, acc and the carry at place shift + i hold acc plus x's limbs below place i, shifted.
+abbrev pub limbs-add_shifted {𝓁} : limbs-add_shifted-given {𝓁, _}
+limbs-add_shifted = record {
+  loop-i = λ now.
+    (length now.acc.old ≡ length now.args.acc.old)
+    × (value now.acc.old + cond now.carry 1 0 * 2 ^ (64 * (now.shift + now.i))
+       ≡ value now.args.acc.old + value (take now.i now.args.x.now) * 2 ^ (64 * now.shift));
+  loop-i-measure = λ now. length now.acc - (now.shift + now.i);
+}
+
+-- After i rows, out holds a's limbs below place i times b, and is zero from place i + length b up.
+-- Within row i, after j limbs of b, out and the carry also hold limb i of a times b's limbs below place j.
+abbrev pub limbs-mul_school {𝓁} : limbs-mul_school-given {𝓁, _}
+limbs-mul_school = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.a.now) × (length now.out ≡ length now.args.a.now + length now.args.b.now)
+    × Limbs now.out × (value now.out ≡ value (take now.i now.args.a.now) * value now.args.b.now)
+    × (value (drop (now.i + length now.args.b.now) now.out) ≡ 0);
+  loop-i-measure = λ now. length now.args.a - now.i;
+  loop-j = λ now.
+    (now.i < length now.args.a.now) × (get_elem? now.args.a.now now.i ≡ Some now.x) × (now.j ≤ length now.args.b.now)
+    × (length now.out ≡ length now.args.a.now + length now.args.b.now) × Limbs now.out × (now.carry < 2 ^ 64)
+    × (value now.out + now.carry * 2 ^ (64 * (now.i + now.j))
+       ≡ value (take now.i now.args.a.now) * value now.args.b.now
+         + now.x * value (take now.j now.args.b.now) * 2 ^ (64 * now.i))
+    × (value (drop (now.i + length now.args.b.now) now.out) ≡ 0);
+  loop-j-measure = λ now. length now.args.b - now.j;
+}
+
+-- The unbalanced case: after the pieces below place i, out holds a's limbs below place i times b.
+abbrev pub limbs-mul_limbs {𝓁} : limbs-mul_limbs-given {𝓁, _}
+limbs-mul_limbs = record {
+  loop-i = λ now.
+    (now.i ≤ length now.a.now) × (0 < length now.b.now) × (2 * length now.b.now ≤ length now.a.now)
+    × (length now.out ≡ length now.a.now + length now.b.now)
+    × (value now.out ≡ value (take now.i now.a.now) * value now.b.now);
+  loop-i-measure = λ now. length now.a - now.i;
+}
+
+-- Each call has fewer limbs in all than its caller.
+abbrev pub limbs-mul_limbs-size {𝓁} : limbs-mul_limbs-size-type {𝓁}
+limbs-mul_limbs-size a b = length a.now + length b.now

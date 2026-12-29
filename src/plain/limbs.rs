@@ -4,8 +4,10 @@
 
 // Limb arithmetic whose contracts Rattle proves. Little-endian u64 limbs stand for Σ limbᵢ · 2⁶⁴ⁱ, which
 // `specs.value` defines. rustc reads `src/plain/limbs.rs`, this file without its contracts, which
-// `scripts/plain.py` writes.
+// `scripts/plain.py` writes. The public functions are `#[inline]`: rustc then compiles each into its callers'
+// codegen unit in nat.rs, as before they moved here, which keeps LLVM's code for nat.rs as fast as it was.
 
+#[inline]
 pub fn add_limbs(a: &[u64], b: &[u64]) -> Vec<u64> {
     if a.len() >= b.len() {
         add_long(a, b)
@@ -33,6 +35,7 @@ fn add_long(a: &[u64], b: &[u64]) -> Vec<u64> {
 }
 
 // -1, 0 or 1 as a's number is below, equal to or above b's, for limbs with no zero on top (which a length compares).
+#[inline]
 pub fn cmp_limbs(a: &[u64], b: &[u64]) -> i32 {
     if a.len() != b.len() {
         return if a.len() < b.len() { -1 } else { 1 };
@@ -48,6 +51,7 @@ pub fn cmp_limbs(a: &[u64], b: &[u64]) -> i32 {
 }
 
 // a -= b, when a's number is at least b's (so that b's limbs past a's length are zero).
+#[inline]
 pub fn sub_in_place(a: &mut [u64], b: &[u64]) {
     let mut borrow = false;
     let mut i = 0;
@@ -68,6 +72,7 @@ const KARATSUBA: usize = 32;
 const BASE: u128 = 1 << 64;
 
 // Drops the zero limbs on top, which leaves the number the same.
+#[inline]
 pub fn trim(v: &mut Vec<u64>) {
     while let Some(&0) = v.last() {
         v.pop();
@@ -89,6 +94,7 @@ fn add_shifted(acc: &mut [u64], x: &[u64], shift: usize) {
 }
 
 // The product, in a.len() + b.len() limbs (with leading zeros).
+#[inline]
 pub fn mul_school(a: &[u64], b: &[u64]) -> Vec<u64> {
     let mut out = vec![0u64; a.len() + b.len()];
     let mut i = 0;
@@ -111,6 +117,7 @@ pub fn mul_school(a: &[u64], b: &[u64]) -> Vec<u64> {
 }
 
 // The product, in a.len() + b.len() limbs (with leading zeros), or none if a factor has none.
+#[inline]
 pub fn mul_limbs(a: &[u64], b: &[u64]) -> Vec<u64> {
     let (a, b) = if a.len() >= b.len() { (a, b) } else { (b, a) };
     if b.is_empty() {
@@ -151,6 +158,7 @@ pub fn mul_limbs(a: &[u64], b: &[u64]) -> Vec<u64> {
 }
 
 // (a / d, a % d) for a one-limb d != 0.
+#[inline]
 pub fn divmod_small(a: &[u64], d: u64) -> (Vec<u64>, u64) {
     let mut q = vec![0u64; a.len()];
     let mut r: u128 = 0;
@@ -165,6 +173,7 @@ pub fn divmod_small(a: &[u64], d: u64) -> (Vec<u64>, u64) {
 }
 
 // a << s for s < 64, with the limb shifted out on top when `extra`.
+#[inline]
 pub fn shl_bits(a: &[u64], s: u32, extra: bool) -> Vec<u64> {
     let mut out = Vec::with_capacity(a.len() + 1);
     let mut carry = 0u64;
@@ -179,6 +188,7 @@ pub fn shl_bits(a: &[u64], s: u32, extra: bool) -> Vec<u64> {
 }
 
 // (a / b, a % b) by Knuth's algorithm D (TAOCP vol. 2, 4.3.1), for b with no zero limb on top; (0, a) for an empty b.
+#[inline]
 pub fn divmod_limbs(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>) {
     if b.is_empty() || b[b.len() - 1] == 0 {
         return (Vec::new(), a.to_vec());

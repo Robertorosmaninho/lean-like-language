@@ -293,7 +293,11 @@ impl Program {
             // files, which are much larger, are not read
             let base = file.trim_end_matches(".olean");
             let (ir, sig) = (format!("{}.ir", base), format!("{}.ir.sig", base));
-            let mem = if std::path::Path::new(&ir).is_file() { load(&[sig, ir])? } else { load(&[file.clone()])? };
+            let mem = if std::path::Path::new(&ir).is_file() {
+                load(&[sig, ir])?
+            } else {
+                load(std::slice::from_ref(&file))?
+            };
             let (_, md) = mem.any_ctor(root(&mem).map_err(at)?).map_err(at)?;
             if md.n < 5 {
                 return Err(at("malformed module data".to_string()));

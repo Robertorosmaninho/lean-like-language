@@ -370,8 +370,11 @@ impl Block {
                     let k = &env.consts[c as usize];
                     (k.name.clone(), k.ty.clone())
                 };
-                let suffix = &cname[j_name.len()..];
-                let aux_c_name = format!("{}{}", aux_name, suffix);
+                // as in Lean, a constructor not named under its type keeps its name, which is then already declared
+                let aux_c_name = match cname.strip_prefix(j_name.as_str()) {
+                    Some(rest) if rest.starts_with('.') => format!("{}{}", aux_name, rest),
+                    _ => cname,
+                };
                 let t =
                     self.mk_pi(as_, &instantiate_pi_params(&inst_lparams(&cty, &[], &i_lvls), i_np, &args[..i_np])?);
                 let cid = env.reserve(aux_c_name.as_str(), self.lparams.clone(), t.clone())?;

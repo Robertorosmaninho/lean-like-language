@@ -17,6 +17,12 @@ before passing the whole arena:
 - `shared-type-nested`: did not finish while a type of 2^60 leaves and 60 distinct subterms was walked as a tree.
 - `let-fold`: checked the body of a `let` with its value substituted, so arithmetic on the variable evaluated it.
 
+Found by `scripts/fuzz.py` (mutants of arena tests):
+
+- `nested-ctor-other-name`: a nested occurrence of a type whose constructor is not named under it (`α.nil` of
+  `NList`), which Lean refuses and lll accepted, or crashed on if the name was shorter than the type's.
+- `level-param-repeated-name`: the file declares one name twice, and a universe parameter is used by both numbers.
+
 And `152`/`155`, `ByteArray.getAsNat!` past the end (0), which the kernel computes natively since Lean 4.38.
 
 `scripts/arena.sh` runs the whole arena.

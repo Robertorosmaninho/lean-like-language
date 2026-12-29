@@ -45,6 +45,7 @@ pub fn lnum(n: u64) -> Level {
     l
 }
 
+#[cfg(test)]
 fn ldepth(l: &Level) -> u64 {
     match l {
         Level::Zero => 0,
@@ -73,6 +74,7 @@ fn lnparams(l: &Level) -> u32 {
 }
 
 // The parameters occurring in l, each once.
+#[cfg(test)]
 fn lparams_of(l: &Level, out: &mut Vec<u32>) {
     match l {
         Level::Zero => {}
@@ -151,6 +153,7 @@ fn lcompare_flat(a: &Level, b: &Level, mode: u32) -> Option<bool> {
 }
 
 // The value of l with the parameters ps[i] set to assign[i].
+#[cfg(test)]
 fn leval(l: &Level, ps: &[u32], assign: &[u64]) -> u64 {
     match l {
         Level::Zero => 0,
@@ -181,61 +184,116 @@ fn leval(l: &Level, ps: &[u32], assign: &[u64]) -> u64 {
     }
 }
 
-// Decides a == b (mode 0) or a >= b (mode 1) for all values of the parameters. Exact: without `imax` by flattening;
-// otherwise some `imax u v` depends on whether v is zero, so a parameter p that decides it is split into p = 0 and
-// p = q + 1 (q ranging over all universes, under the same name), and both cases are compared. Each split takes p out of
-// the positions that decide whether a level is zero (it is gone, or under a successor), so splitting ends, after only
-// as many splits as the comparison needs (declarations with many universes have many parameters under `imax`).
-fn lcompare(a: &Level, b: &Level, mode: u32) -> bool {
-    if let Some(r) = lcompare_flat(a, b, mode) {
-        return r;
-    }
-    let p = match undecided(a).or_else(|| undecided(b)) {
-        Some(p) => p,
-        None => return lcompare_enum(a, b, mode), // unreachable: `lcompare_flat` only fails on such an `imax`
-    };
-    if !lcompare(&level_set(a, p, &Level::Zero), &level_set(b, p, &Level::Zero), mode) {
-        return false;
-    }
-    let s = lsucc(&Level::Param(p));
-    lcompare(&level_set(a, p, &s), &level_set(b, p, &s), mode)
+// A level is a maximum of such terms: `p + k` (`k` without a parameter) where every clause of `conds` holds a nonzero
+// parameter, and 0 elsewhere. That is all `imax u v` needs, since whether v is zero depends on one clause: v is nonzero
+// where one of some parameters is.
+struct LTerm {
+    conds: Vec<Vec<u32>>,
+    p: Option<u32>,
+    k: u64,
 }
 
-// l with the parameter p replaced by v.
-fn level_set(l: &Level, p: u32, v: &Level) -> Level {
+// The parameters of which one must be nonzero for l to be, for l neither zero nor never zero.
+fn nonzero_params(l: &Level, out: &mut Vec<u32>) {
     match l {
-        Level::Param(q) if *q == p => v.clone(),
-        Level::Zero | Level::Param(_) => l.clone(),
-        Level::Succ(a) => lsucc(&level_set(a, p, v)),
-        Level::Max(a, b) => lmax(&level_set(a, p, v), &level_set(b, p, v)),
-        Level::IMax(a, b) => limax(&level_set(a, p, v), &level_set(b, p, v)),
+        Level::Zero | Level::Succ(_) => {}
+        Level::Param(p) => {
+            if !out.contains(p) {
+                out.push(*p);
+            }
+        }
+        Level::Max(a, b) => {
+            nonzero_params(a, out);
+            nonzero_params(b, out);
+        }
+        Level::IMax(_, b) => nonzero_params(b, out),
     }
 }
 
-// A parameter deciding whether the second argument of some `imax` in l is zero, if one is undecided.
-fn undecided(l: &Level) -> Option<u32> {
+fn subset(a: &[u32], b: &[u32]) -> bool {
+    a.iter().all(|p| b.contains(p))
+}
+
+// Adds the terms of l under k successors, where `conds` hold.
+fn lterms(l: &Level, k: u64, conds: &[Vec<u32>], out: &mut Vec<LTerm>) {
     match l {
-        Level::Zero | Level::Param(_) => None,
-        Level::Succ(a) => undecided(a),
-        Level::Max(a, b) => undecided(a).or_else(|| undecided(b)),
+        Level::Zero => out.push(LTerm { conds: conds.to_vec(), p: None, k }),
+        Level::Param(p) => out.push(LTerm { conds: conds.to_vec(), p: Some(*p), k }),
+        Level::Succ(a) => lterms(a, k + 1, conds, out),
+        Level::Max(a, b) => {
+            lterms(a, k, conds, out);
+            lterms(b, k, conds, out);
+        }
         Level::IMax(a, b) => {
-            if !level_is_zero(b) && !level_never_zero(b) {
-                zero_param(b)
-            } else {
-                undecided(a).or_else(|| undecided(b))
+            lterms(b, k, conds, out);
+            if level_never_zero(b) {
+                lterms(a, k, conds, out);
+            } else if !level_is_zero(b) {
+                let mut c = Vec::new();
+                nonzero_params(b, &mut c);
+                if conds.iter().any(|d| subset(d, &c)) {
+                    return lterms(a, k, conds, out);
+                }
+                let mut cs: Vec<Vec<u32>> = conds.iter().filter(|d| !subset(&c, d)).cloned().collect();
+                cs.push(c);
+                lterms(a, k, &cs, out);
             }
         }
     }
 }
 
-// For l neither zero nor never zero: a parameter on which that depends (one at a position that decides it).
-fn zero_param(l: &Level) -> Option<u32> {
-    match l {
-        Level::Param(p) => Some(*p),
-        Level::Zero | Level::Succ(_) => None,
-        Level::Max(a, b) => zero_param(a).or_else(|| zero_param(b)),
-        Level::IMax(_, b) => zero_param(b),
+fn holds(conds: &[Vec<u32>], nonzero: &[u32]) -> bool {
+    conds.iter().all(|c| c.iter().any(|p| nonzero.contains(p)))
+}
+
+// t <= max(ls) for all values. Usually one term of ls is as large wherever t's conditions hold; otherwise every way
+// to meet them is looked at.
+fn lterm_le(t: &LTerm, ls: &[LTerm]) -> bool {
+    ls.iter().any(|s| s.p == t.p && s.k >= t.k && s.conds.iter().all(|c| t.conds.iter().any(|d| subset(d, c))))
+        || lterm_le_from(t, ls, 0, &mut Vec::new())
+}
+
+// The same where `nonzero`, which meets t's first i conditions, are nonzero. Levels are monotone, so the least values
+// decide: 1 for the parameters in `nonzero` and 0 for the others, but for t's own parameter, which may be large (then
+// only a term with that parameter is as large as t).
+fn lterm_le_from(t: &LTerm, ls: &[LTerm], i: usize, nonzero: &mut Vec<u32>) -> bool {
+    if i < t.conds.len() {
+        if t.conds[i].iter().any(|p| nonzero.contains(p)) {
+            return lterm_le_from(t, ls, i + 1, nonzero);
+        }
+        for p in &t.conds[i] {
+            nonzero.push(*p);
+            let r = lterm_le_from(t, ls, i + 1, nonzero);
+            nonzero.pop();
+            if !r {
+                return false;
+            }
+        }
+        return true;
     }
+    let own = t.p.is_some_and(|p| nonzero.contains(&p));
+    let least = |s: &LTerm| s.k + s.p.is_some_and(|p| nonzero.contains(&p)) as u64;
+    if !own && !ls.iter().any(|s| least(s) >= t.k && holds(&s.conds, nonzero)) && t.k > 0 {
+        return false;
+    }
+    if t.p.is_none() {
+        return true;
+    }
+    nonzero.extend(t.p);
+    let r = ls.iter().any(|s| s.p == t.p && s.k >= t.k && holds(&s.conds, nonzero));
+    nonzero.pop();
+    r
+}
+
+// Decides a == b (mode 0) or a >= b (mode 1) for all values of the parameters, exactly.
+fn lcompare(a: &Level, b: &Level, mode: u32) -> bool {
+    if let Some(r) = lcompare_flat(a, b, mode) {
+        return r;
+    }
+    let (mut ta, mut tb) = (Vec::new(), Vec::new());
+    lterms(a, 0, &[], &mut ta);
+    lterms(b, 0, &[], &mut tb);
+    tb.iter().all(|t| lterm_le(t, &ta)) && (mode == 1 || ta.iter().all(|t| lterm_le(t, &tb)))
 }
 
 // The reference procedure: every assignment of the n occurring parameters in 0..=n(K+1), where K bounds the
@@ -243,6 +301,7 @@ fn zero_param(l: &Level) -> Option<u32> {
 // and test parameters for zero (imax). Sorting any assignment's distinct values and shrinking every gap above K+1
 // (the one from 0 included) to K+1 keeps all those comparisons, and the values then fit in 0..=n(K+1).
 // (Values up to K+1 only, as before, miss cases: `v` and `imax u v` agree there but differ at u = 2, v = 1.)
+#[cfg(test)]
 fn lcompare_enum(a: &Level, b: &Level, mode: u32) -> bool {
     let mut ps: Vec<u32> = Vec::new();
     lparams_of(a, &mut ps);
@@ -653,7 +712,7 @@ fn eq_core(a: &E, b: &E, seen: &mut Option<HashSet<(usize, usize)>>) -> bool {
 // Lean kernel's `replace_rec_fn` cache). Without this, terms that are small as graphs but huge as trees (proofs
 // produced by tactics) blow up.
 // Substitution caches, by node address (and binder offset): SipHash, the default, cost more than the lookups saved.
-type SCache = HashMap<(usize, u32), E, std::hash::BuildHasherDefault<AddrHasher>>;
+pub type SCache = HashMap<(usize, u32), E, std::hash::BuildHasherDefault<AddrHasher>>;
 
 #[derive(Default)]
 pub struct AddrHasher(u64);
@@ -677,7 +736,7 @@ impl std::hash::Hasher for AddrHasher {
     }
 }
 
-fn shared(e: &E) -> bool {
+pub fn shared(e: &E) -> bool {
     Rc::strong_count(e) > 1 && matches!(e.k, K::App(_, _) | K::Lam(_, _) | K::Pi(_, _) | K::Let(_) | K::Proj(_, _, _))
 }
 
@@ -1886,19 +1945,27 @@ fn pair_key(a: &E, b: &E) -> (EKey, EKey) {
 // The bound on numerals the kernel computes (LEAN_NAT_MAX_SIZE in the Lean kernel, 128 MB).
 const NAT_MAX_SIZE: usize = 128 * 1024 * 1024;
 
+// Is there a subterm of e with `p`? Looks at each shared node once: terms small as graphs can be huge as trees.
+pub fn any_subterm(e: &E, p: &impl Fn(&K) -> bool) -> bool {
+    any_core(e, p, &mut HashSet::new())
+}
+
+fn any_core(e: &E, p: &impl Fn(&K) -> bool, seen: &mut HashSet<usize>) -> bool {
+    if shared(e) && !seen.insert(Rc::as_ptr(e) as usize) {
+        return false;
+    }
+    p(&e.k)
+        || match &e.k {
+            K::App(a, b) | K::Lam(a, b) | K::Pi(a, b) => any_core(a, p, seen) || any_core(b, p, seen),
+            K::Let(lx) => any_core(&lx.0, p, seen) || any_core(&lx.1, p, seen) || any_core(&lx.2, p, seen),
+            K::Proj(_, _, x) => any_core(x, p, seen),
+            _ => false,
+        }
+}
+
 // Does `e` mention a constant with id >= `from` (one not yet in the environment)?
 pub fn mentions_from(e: &E, from: u32) -> bool {
-    match &e.k {
-        K::Const(c, _) => *c >= from,
-        K::App(f, a) => mentions_from(f, from) || mentions_from(a, from),
-        K::Lam(t, b) | K::Pi(t, b) => mentions_from(t, from) || mentions_from(b, from),
-        K::Let(lx) => {
-            let (t, v, b) = (&lx.0, &lx.1, &lx.2);
-            mentions_from(t, from) || mentions_from(v, from) || mentions_from(b, from)
-        }
-        K::Proj(s, _, x) => *s >= from || mentions_from(x, from),
-        _ => false,
-    }
+    any_subterm(e, &|k| matches!(k, K::Const(c, _) | K::Proj(c, _, _) if *c >= from))
 }
 
 impl<'a> Tc<'a> {
@@ -3407,6 +3474,23 @@ mod level_tests {
         assert!(level_eq(&a, &b));
         assert!(level_geq(&a, &Level::Param(0)) == false);
         assert!(level_geq(&lsucc(&a), &a));
+    }
+
+    // `max over i of imax (max u_i u_(i+1)) (max v_i v_(i+1))` against itself in the opposite order: 2^50 cases if each
+    // v_i is split into zero and nonzero.
+    #[test]
+    fn level_compare_max_of_imax() {
+        let n = 50;
+        let max = |a: u32, b: u32| lmax(&Level::Param(a), &Level::Param(b));
+        let (mut a, mut b) = (Level::Zero, Level::Zero);
+        for i in 0..n {
+            let j = (i + 1) % n;
+            a = lmax(&a, &limax(&max(i, j), &max(n + i, n + j)));
+            b = lmax(&limax(&max(j, i), &max(n + j, n + i)), &b);
+        }
+        assert!(level_eq(&a, &b));
+        assert!(!level_geq(&a, &lsucc(&b)));
+        assert!(!level_geq(&a, &Level::Param(0)));
     }
 
     // Two copies of `x64` where `x(k+1) = x(k) x(k)`: 2^64 nodes as trees, 64 as graphs (Mathlib's

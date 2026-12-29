@@ -37,6 +37,8 @@ agree.
 | The same, 10 min, after them | `leanchecker` 4.37.1 | 9,744 | **0** | 153, all differences by design |
 | Arena, 30 min | `leanchecker` 4.38 | 58,800 | **0** | 3 slow rejections, 1 omitted recursor (both fixed below); 76 by design |
 | Arena, 20 min, release build (ef1fb61) | `leanchecker` 4.38 | 36,176 | **0** | 2, in the meta line, by design |
+| CI on `main`, 50 min, Dec 28, 2026 | `leanchecker` 4.38 | 116,256 | **0** | 1 crash (fixed below), 292 on which lll is stricter; of the 102 kept, 101 by design and 1 fixed below |
+| CI on two pull requests, 5 min each, Dec 29, 2026 | `leanchecker` 4.38 | 21,280 | 2 (both fixed below) | |
 
 Every earlier disagreement was replayed on the release build: the 180 accepted mutants are now rejected, and of the
 2,485 kept by the first arena campaigns one remains, the renamed `Bool` of the table below.
@@ -57,6 +59,12 @@ What the fuzzing found, all fixed:
   rejected in 0.8 s, where Lean takes 1 s.
 - **An inductive block had to list its recursors** (ef1fb61). Lean's replay adds those the kernel generates; lll
   now does too, and still checks that each one listed is one of them.
+- **A constructor not named under its type** (`α.nil` of `NList`), in a type that others nest: Lean refuses the nested
+  type, since the constructor's auxiliary copy then has a name already taken. lll cut the type's name off blindly, so
+  it accepted the file, or crashed when the constructor's name was the shorter one. No false theorem followed.
+- **A line of the quotient given twice** (`Quot.lift`) was accepted; any other repeated declaration already was not.
+  It is compared with the kernel's own quotient, so nothing false followed.
+- **A name declared twice in the file** was two universe parameters to lll, which rejected what Lean accepts.
 
 CI fuzzes for 5 minutes on every change and for 50 minutes every week, with Lean 4.38's `leanchecker` as the oracle.
 Any disagreement, crash or hang fails the build and keeps the mutants.

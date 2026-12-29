@@ -423,10 +423,12 @@ fn kids(r: &Raw) -> Vec<u32> {
 struct Loader {
     names: Vec<String>,
     levels: Vec<Level>,                        // universe parameters as Param(name index)
+    params: HashMap<String, u32>,              // that index: the first one used, as a file may repeat a name
     built: Vec<Option<E>>,                     // per term line
     deferred: HashMap<usize, Raw>,             // the lines not built yet: they mention a constant declared later
     ulists: HashMap<Vec<u32>, Rc<Vec<Level>>>, // universe lists of constants, shared (most are empty or repeated)
     env: Env,
+    quots: Vec<u32>, // the constants of the quotient already read
     decls: usize,
     trace: bool,
     blocks: Vec<Block>,   // blocks of unsafe or partial definitions still being read
@@ -771,8 +773,8 @@ impl Loader {
                 limax(&self.level(a)?, &self.level(b)?)
             } else {
                 let p = j.num("param")?;
-                self.name(p as usize)?;
-                Level::Param(p as u32)
+                let name = self.name(p as usize)?.to_string();
+                Level::Param(*self.params.entry(name).or_insert(p as u32))
             };
             self.levels.push(l);
             return Ok(());
@@ -928,8 +930,9 @@ impl Loader {
         let mut names = Vec::new();
         let mut ids = Vec::new();
         for n in ns {
-            names.push(self.name(n)?.to_string());
-            ids.push(n as u32);
+            let name = self.name(n)?;
+            ids.push(self.params.get(name).map_or(n as u32, |p| *p));
+            names.push(name.to_string());
         }
         Ok((names, ids))
     }
@@ -1149,6 +1152,10 @@ impl Loader {
         if !matches!(c.kind, Kind::Quot(k) if k == kind) || c.lparams != lnames || !expr_eq(&c.ty, &ty) {
             return Err(format!("`{}`: the exported type differs from the kernel's quotient", name));
         }
+        if self.quots.contains(&id) {
+            return Err(format!("`{}` is already declared", name));
+        }
+        self.quots.push(id);
         self.decls += 1;
         Ok(())
     }
@@ -1530,10 +1537,12 @@ fn check_part(
     let mut ld = Loader {
         names: vec![String::new()],
         levels: vec![Level::Zero],
+        params: HashMap::new(),
         built: Vec::new(),
         deferred: HashMap::new(),
         ulists: HashMap::new(),
         env: Env::new(),
+        quots: Vec::new(),
         decls: 0,
         trace: std::env::var("LLL_TRACE").is_ok(),
         blocks: Vec::new(),

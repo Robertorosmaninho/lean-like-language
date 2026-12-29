@@ -13,7 +13,16 @@ before passing the whole arena:
 - `nested-index-type-param`: a nested inductive whose container's indices range over the block.
 - `names-same-spelling`: `«a.b»` and `a.b` are different names.
 - `proj-app-lazy-delta`: took minutes while structural hashes of long chains collided.
+- `level-max-imax`: did not finish while each parameter under an `imax` was split into zero and nonzero.
+- `shared-type-nested`: did not finish while a type of 2^60 leaves and 60 distinct subterms was walked as a tree.
 - `let-fold`: checked the body of a `let` with its value substituted, so arithmetic on the variable evaluated it.
+
+Found by `scripts/fuzz.py` (mutants of arena tests):
+
+- `nested-ctor-other-name`: a nested occurrence of a type whose constructor is not named under it (`α.nil` of
+  `NList`), which Lean refuses and lll accepted, or crashed on if the name was shorter than the type's.
+- `quot-line-twice`: the line of `Quot.lift` twice, which Lean refuses as it does any repeated declaration.
+- `level-param-repeated-name`: the file declares one name twice, and a universe parameter is used by both numbers.
 
 And `152`/`155`, `ByteArray.getAsNat!` past the end (0), which the kernel computes natively since Lean 4.38.
 

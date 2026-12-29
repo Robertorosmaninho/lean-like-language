@@ -1,0 +1,122 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The proofs for division: `divmod_small`, `shl_bits` and `divmod_limbs`.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Div ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lll.crate.needs use
+    limbs-divmod_small-cast-deref_mut-2-goal, limbs-divmod_small-loop-i-preserved-goal,
+    limbs-shl_bits-loop-x-preserved-goal, limbs-shl_bits-returns-clause-fits-goal, limbs-shl_bits-returns-goal
+from Rattle.lll.crate.proofs.Limbs use
+    carry-zero, drop-cons, drop-nil, dsmall-fits, dsmall-step, join-limbs, shl-limb, shl-step, value-snoc
+from Rattle.lll.specs use value
+from native.List use drop, length, length-append, length-set, set, take, take_of_length-le
+from Prim.Native.Nat use suc, zero, ℕ, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Bool use cond, false, true
+from std.List use [], ◌++◌, ◌∷◌
+from std.Logic use inl, inr
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- `cur` is r · 2⁶⁴ + a[i], whose quotient by d fits a limb since r < d.
+pub limbs-divmod_small-cast-deref_mut-2 {𝓁} : limbs-divmod_small-cast-deref_mut-2-goal {𝓁}
+limbs-divmod_small-cast-deref_mut-2 known =
+  let I = known.loop-i.invariant in
+  let r = known.loop-i.r in
+  let x = known.element-a.value in
+  let ec : known.cur.result ≡ r * 2 ^ 64 + x =
+    known.cur.is ∙ join-limbs r x (omega (I.2, known.ranges.d)) known.ranges-a.value in
+  rw ec ((dsmall-fits r x known.args.d known.requires (I.2) known.ranges-a.value).0)
+
+pub limbs-divmod_small-loop-i-preserved {𝓁} : limbs-divmod_small-loop-i-preserved-goal {𝓁}
+limbs-divmod_small-loop-i-preserved known =
+  let I = known.loop-i.invariant in
+  let a = known.args.a.now in
+  let q = known.loop-i.q in
+  let d = known.args.d in
+  let r = known.loop-i.r in
+  let x = known.element-a.value in
+  let i = known.i.result in
+  let ec : known.cur.result ≡ r * 2 ^ 64 + x =
+    known.cur.is ∙ join-limbs r x (omega (I.2, known.ranges.d)) known.ranges-a.value in
+  let v = (r * 2 ^ 64 + x) / d in
+  let eo : known.borrow-deref_mut.new ≡ set q i v =
+    sym known.deref_mut.ensures.after ∙ known.end-value ∙ rw (known.deref_mut.ensures.before, ec) refl in
+  let er : known.r.result ≡ (r * 2 ^ 64 + x) % d = rw ec at (known.r.is) in
+  let e : suc i ≡ known.loop-i.i = omega (known.i.is, known.loop-i-test.is) in
+  let ilt : i < length q = omega (known.i.is, known.loop-i-test.is, I.0, I.1) in
+  let f = dsmall-fits r x d known.requires (I.2) known.ranges-a.value in
+  ( omega (known.i.is, I.0)
+  , rw (eo, length-set q i v) (I.1)
+  , rw er (f.1)
+  , rw (eo, er) (dsmall-step a q i x r d known.requires (I.2) known.ranges-a.value known.element-a.is ilt (rw (sym e) at (I.3))) )
+
+-- One limb of `shl_bits`: it goes out shifted, with the carry below, and its top s bits carry on.
+pub limbs-shl_bits-loop-x-preserved {𝓁} : limbs-shl_bits-loop-x-preserved-goal {𝓁}
+limbs-shl_bits-loop-x-preserved known =
+  let I = known.loop-x.invariant in
+  let a = known.args.a.now in
+  let out = known.loop-x.out in
+  let L = length out in
+  let s = known.args.s in
+  let f = known.in-Some.field-0.now in
+  let v = known.if-s-eq0.value in
+  let c = known.loop-x.carry in
+  let c' = known.if-s-eq0-2.value in
+  let y = (rw known.in-Some.is at (known.next.ensures.value)).lower in
+  let dc = drop-cons a L f known.borrow-next.new (sym (I.0) ∙ y) in
+  let ep = known.push.ensures.value in
+  let e1 : L + length [ v ] ≡ suc L = omega in
+  let st : (v + 2 ^ 64 * c' ≡ f * 2 ^ s + c) × (c' < 2 ^ s) =
+    elim known.if-s-eq0.branch [
+      inl w1 ↦
+        elim known.if-s-eq0-2.branch [
+          inl w2 ↦
+            let c0 : c ≡ 0 = omega (rw w1.if-s-eq0.is at (I.2)) in
+            ( rw (w1.value-is, w2.value-is, w1.if-s-eq0.is, c0) omega
+            , rw (w2.value-is, w1.if-s-eq0.is) omega )
+        | inr w2 ↦ absurd (w2.if-s-eq0-2.is w1.if-s-eq0.is) ]
+    | inr w1 ↦
+        elim known.if-s-eq0-2.branch [
+          inl w2 ↦ absurd (w1.if-s-eq0.is w2.if-s-eq0-2.is)
+        | inr w2 ↦
+            let sl = shl-limb f c s known.requires known.ranges-x.x (I.2) in
+            (rw (w1.value-is, w2.value-is) (sl.0), rw w2.value-is (sl.1)) ] ] in
+  ( rw (ep, length-append out [ v ], e1) (sym (dc.0))
+  , rw (ep, length-append out [ v ]) (omega (dc.2))
+  , st.1
+  , rw (ep, length-append out [ v ], e1) (shl-step out a L f v c c' s (dc.1) refl (st.0) (I.3)) )
+
+-- When the iterator is done, every limb is out, and the carry is the top limb.
+pub limbs-shl_bits-returns {𝓁} : limbs-shl_bits-returns-goal {𝓁}
+limbs-shl_bits-returns known =
+  let I = known.loop-x.invariant in
+  let a = known.args.a.now in
+  let out = known.loop-x.out in
+  let c = known.loop-x.carry in
+  let none = (rw known.in-None.is at (known.next.ensures.value)).lower in
+  let full : length a ≤ length out = drop-nil a (length out) (sym (I.0) ∙ none.0) in
+  let inv = rw (take_of_length-le a full) at (I.3) in
+  elim known.if-extra.branch [
+    inl way ↦ λ _. rw (way.out-is, way.push-then-extra.ensures.value, value-snoc out c) inv
+  | inr way ↦ λ h.
+      let e : suc zero ≡ zero = ap (λ b. cond b (suc zero) zero) (sym h ∙ way.if-extra.is) in
+      absurd (omega e) ]
+
+-- Without the extra limb, a fitting product leaves no carry.
+pub limbs-shl_bits-returns-clause-fits {𝓁} : limbs-shl_bits-returns-clause-fits-goal {𝓁}
+limbs-shl_bits-returns-clause-fits known =
+  let I = known.loop-x.invariant in
+  let a = known.args.a.now in
+  let out = known.loop-x.out in
+  let c = known.loop-x.carry in
+  let none = (rw known.in-None.is at (known.next.ensures.value)).lower in
+  let full : length a ≤ length out = drop-nil a (length out) (sym (I.0) ∙ none.0) in
+  let eL : length out ≡ length a = omega (full, I.1) in
+  let inv = rw (take_of_length-le a full) at (I.3) in
+  elim known.if-extra.branch [
+    inl way ↦ λ _. rw (way.out-is, way.push-then-extra.ensures.value, value-snoc out c) inv
+  | inr way ↦ λ lt.
+      let c0 = carry-zero (value out) c (2 ^ (64 * length out)) (value a * 2 ^ known.args.s) inv (rw eL lt) in
+      rw way.out-is (omega (rw c0 at inv)) ]

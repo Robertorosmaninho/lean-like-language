@@ -7,8 +7,9 @@ from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
 from Rattle.lll.crate.given use
-    limbs-add_long-given, limbs-cmp_limbs-given, limbs-sub_in_place-given, limbs-trim-given, limbs-add_shifted-given,
-    limbs-mul_school-given, limbs-mul_limbs-given, limbs-mul_limbs-size-type
+    limbs-add_long-given, limbs-add_shifted-given, limbs-cmp_limbs-given, limbs-mul_limbs-given, limbs-mul_school-given,
+    limbs-sub_in_place-given, limbs-trim-given, limbs-divmod_small-given, limbs-shl_bits-given, limbs-divmod_limbs-given,
+    limbs-mul_limbs-size-type
 from Rattle.lll.specs use value
 from Rattle.lll.crate.proofs.Limbs use Limbs
 from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌%◌, ◌<◌, ◌≤◌
@@ -95,3 +96,70 @@ limbs-mul_limbs = record {
 -- Each call has fewer limbs in all than its caller.
 abbrev pub limbs-mul_limbs-size {𝓁} : limbs-mul_limbs-size-type {𝓁}
 limbs-mul_limbs-size a b = length a.now + length b.now
+
+-- From the top: the limbs of a from place i up are q's from place i up times d, plus r.
+abbrev pub limbs-divmod_small {𝓁} : limbs-divmod_small-given {𝓁, _}
+limbs-divmod_small = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.a.now) × (length now.q ≡ length now.args.a.now) × (now.r < now.d)
+    × (value (drop now.i now.args.a.now) ≡ value (drop now.i now.q) * now.d + now.r);
+  loop-i-measure = λ now. now.i;
+}
+
+-- After k limbs, out and the carry at place k hold a's limbs below place k, shifted left by s.
+abbrev pub limbs-shl_bits {𝓁} : limbs-shl_bits-given {𝓁, _}
+limbs-shl_bits = record {
+  loop-x = λ now.
+    (now.x-iterator ≡ drop (length now.out) now.args.a.now) × (length now.out ≤ length now.args.a.now)
+    × (now.carry < 2 ^ now.s)
+    × (value now.out + now.carry * 2 ^ (64 * length now.out) ≡ value (take (length now.out) now.args.a.now) * 2 ^ now.s);
+}
+
+-- Knuth's algorithm D. Each step keeps an + q · bn equal to a · 2^s, with an below bn at place j and q zero below j.
+-- The estimate qhat never falls below the digit; the multiply-subtract and the add-back keep the number they act on.
+abbrev pub limbs-divmod_limbs {𝓁} : limbs-divmod_limbs-given {𝓁, _}
+limbs-divmod_limbs = record {
+  loop-j = λ now.
+    (2 ≤ now.n) × (1 ≤ now.m) × (length now.bn ≡ now.n) × Limbs now.bn
+    × (value now.bn ≡ value now.args.b.now * 2 ^ now.s)
+    × (get_elem? now.bn (now.n - 1) ≡ Some now.btop) × (get_elem? now.bn (now.n - 2) ≡ Some now.bnext)
+    × (2 ^ 63 ≤ now.btop) × (now.btop < 2 ^ 64) × (now.bnext < 2 ^ 64)
+    × ((now.btop * 2 ^ 64 + now.bnext) * 2 ^ (64 * (now.n - 2)) ≤ value now.bn)
+    × (value now.bn < (now.btop * 2 ^ 64 + now.bnext + 1) * 2 ^ (64 * (now.n - 2)))
+    × (now.base ≡ 2 ^ 64) × (now.s < 64)
+    × (now.j ≤ now.m) × (length now.an ≡ now.m + now.n) × Limbs now.an × (length now.q ≡ now.m)
+    × (value (take now.j now.q) ≡ 0)
+    × (value now.an + value now.q * value now.bn ≡ value now.args.a.now * 2 ^ now.s)
+    × (value now.an < value now.bn * 2 ^ (64 * now.j));
+  loop-j-measure = λ now. now.j;
+  loop-qhat = λ now.
+    (now.num ≡ now.qhat * now.btop + now.rhat) × (now.qhat ≤ 2 ^ 64 + 1) × (now.rhat < 2 ^ 64)
+    × (value (drop now.j now.an) < (now.qhat + 1) * value now.bn)
+    × (value (drop now.j now.an) < value now.bn * 2 ^ 64)
+    × (value (drop now.j now.an)
+       ≡ (now.num * 2 ^ 64 + get_or now.an (now.j + now.n - 2) 0) * 2 ^ (64 * (now.n - 2))
+         + value (take (now.n - 2) (drop now.j now.an)))
+    × (value (take (now.n - 2) (drop now.j now.an)) < 2 ^ (64 * (now.n - 2)))
+    × (value (drop (now.j + now.n + 1) now.an) ≡ 0);
+  loop-qhat-measure = λ now. now.qhat;
+  loop-i = λ now.
+    (now.i ≤ now.n) × (length now.an ≡ now.m + now.n) × Limbs now.an × (now.carry < 2 ^ 64) × (now.borrow ≤ 1)
+    × (value now.an + now.qhat * value (take now.i now.bn) * 2 ^ (64 * now.j)
+       ≡ value now.an-initial + (now.carry + now.borrow) * 2 ^ (64 * (now.i + now.j)))
+    × (now.qhat ≤ 2 ^ 64)
+    × (value (drop now.j now.an-initial) < (now.qhat + 1) * value now.bn)
+    × ((now.qhat - 1) * value now.bn ≤ value (drop now.j now.an-initial))
+    × (value (drop (now.j + now.n + 1) now.an) ≡ 0);
+  loop-i-measure = λ now. now.n - now.i;
+  loop-i-then-b2 = λ now.
+    (now.i ≤ now.n) × (length now.an ≡ now.m + now.n) × Limbs now.an
+    × (value now.an + cond now.c 1 0 * 2 ^ (64 * (now.i + now.j))
+       ≡ value now.an-initial + value (take now.i now.bn) * 2 ^ (64 * now.j))
+    × (value (drop (now.j + now.n + 1) now.an) ≡ 0);
+  loop-i-then-b2-measure = λ now. now.n - now.i;
+  loop-i-2 = λ now.
+    (now.i ≤ now.n) × (length now.r ≡ now.n)
+    × (value (take now.i now.r) * 2 ^ now.s + get_or now.an 0 0 % 2 ^ now.s
+       ≡ value (take now.i now.an) + get_or now.an now.i 0 % 2 ^ now.s * 2 ^ (64 * now.i));
+  loop-i-2-measure = λ now. now.n - now.i;
+}

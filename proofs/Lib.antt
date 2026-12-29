@@ -10,6 +10,8 @@ pub mod Limbs
 pub mod Cmp
 pub mod Sub
 pub mod Mul
+pub mod Div
+pub mod Knuth
 
 pub from Rattle.core.specs.Lemmas.Auto use auto as default_tactic
 

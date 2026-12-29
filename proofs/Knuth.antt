@@ -1,0 +1,673 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The proofs for `divmod_limbs`, Knuth's algorithm D.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Knuth ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lll.crate.needs use
+    limbs-divmod_limbs-loop-j-init-goal, limbs-divmod_limbs-loop-qhat-init-goal,
+    limbs-divmod_limbs-loop-i-init-goal, limbs-divmod_limbs-loop-i-preserved-goal,
+    limbs-divmod_limbs-loop-qhat-preserved-goal, limbs-divmod_limbs-overflow_sub-qhat-then-b2-goal,
+    limbs-divmod_limbs-loop-i-then-b2-init-goal, limbs-divmod_limbs-loop-i-then-b2-preserved-goal,
+    limbs-divmod_limbs-cast-deref_mut-2-goal, limbs-divmod_limbs-loop-i-2-preserved-goal,
+    limbs-divmod_limbs-returns-goal, limbs-divmod_limbs-returns-clause-rem-goal, limbs-divmod_limbs-loop-j-preserved-goal, limbs-divmod_limbs-returns-then-b-eq0-clause-rem-goal
+from Rattle.lll.crate.proofs.Limbs use
+    Limbs,
+    an-top-zero, big-q, get-or-some, init-bound, join-limbs, knuth-correct, limbs-drop, limbs-get-or,
+    unshift-done, unshift-limb, unshift-step,
+    adc, j-step, knuth-done0, knuth-done1, q-lt, q-pos, shifted-step, top-add, top-sub, value-lt-drop-zero,
+    value-set, value-split, zero-of-take, carry-bound, knuth-below, knuth-sub-step, limbs-set, sbb-n, small-prod, value-take-elem,
+    pos-of-lt-mul, qhat-dec, qhat-init, value-take-lt, window-lt, window3, lz-bounds, norm-fits, norm-top, top1-bounds, top2-bounds, value-lt, value-take-le,
+    value-zeros
+from Rattle.lll.specs use value
+from native.Bool use eqb-eq-false_iff, eqb-eq-true_iff, leb
+from native.List use drop, drop-set_of_lt, get_elem?, get_elem?-eq-get_or, get_or, length, length-set, set, take, take-set_of_le, take_of_length-le
+from native.Nat use div-add-mod', lt_of_mul-lt-mul_right, mod-lt, pow-le-pow_right, mul-le-mul_right, pow-add
+from Prim.Native.Nat use suc, ℕ, ◌%◌, ◌/◌, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from Rattle.lll.crate.proofs.Sub use cond-le
+from std.Bool use cond, false, true, ◌||◌
+from std.Logic use inl, inr
+from std.Option use some as Some
+from std.Path use ap, refl, sym, ◌∙◌, ◌≡◌
+
+-- A divisor that is empty or has a zero top limb is not trimmed, or not positive.
+pub limbs-divmod_limbs-returns-then-b-eq0-clause-rem {𝓁} : limbs-divmod_limbs-returns-then-b-eq0-clause-rem-goal {𝓁}
+limbs-divmod_limbs-returns-then-b-eq0-clause-rem known ta tb lb =
+  let b = known.args.b.now in
+  elim known.after-if-is_empty-2.branch [
+    inl way ↦ absurd (omega ((eqb-eq-true_iff _ _).0 (sym known.is_empty.ensures.value ∙ way.if-is_empty.is), lb))
+  | inr way ↦
+      let h = rw way.len.ensures.value at (way.element-b.is) in
+      absurd (tb lb (get-or-some b (length b - 1) way.element-b.value h ∙ way.if-b-eq0.is)) ]
+
+-- Normalization: bn = b · 2^s has its top bit set, an = a · 2^s has one more limb, and an < bn at place m.
+pub limbs-divmod_limbs-loop-j-init {𝓁} : limbs-divmod_limbs-loop-j-init-goal {𝓁}
+limbs-divmod_limbs-loop-j-init known =
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let lb = length b in
+  let t0 = known.element-b-2.value in
+  let s = known.leading_zeros-s.result in
+  let bn = known.shl_bits-bn.result in
+  let an = known.shl_bits-an.result in
+  let n = known.len-n.result in
+  let btop = known.element-value.value in
+  let bnext = known.element-value-2.value in
+  let ne0 = (eqb-eq-false_iff _ _).0 (sym known.is_empty.ensures.value ∙ known.if-is_empty.is) in
+  let en : n ≡ lb = omega (known.len-n.ensures.value, known.shl_bits-bn.ensures.len) in
+  let two : 2 ≤ n = omega (en, ne0, known.if-len-eq1.is, known.len-2.ensures.value) in
+  let ht0 : get_elem? b (lb - 1) ≡ Some t0 = rw known.len-3.ensures.value at (known.element-b-2.is) in
+  let ht1 = rw known.len.ensures.value at (known.element-b.is) in
+  let t0pos : 0 < t0 =
+    omega (get-or-some b (lb - 1) t0 ht0, get-or-some b (lb - 1) known.element-b.value ht1, known.if-b-eq0.is) in
+  let lz = lz-bounds t0 s (known.leading_zeros-s.ensures.value.above_one t0pos) t0pos in
+  let tb = top1-bounds b lb t0 known.ranges.b-items refl (omega two) ht0 in
+  let P = 2 ^ (64 * (lb - 1)) in
+  let nf = norm-fits (value b) t0 s P (tb.1) (lz.1) (lz.2) in
+  let e64 : 64 + 64 * (lb - 1) ≡ 64 * lb = omega two in
+  let ep : 2 ^ 64 * P ≡ 2 ^ (64 * lb) = sym (pow-add 2 64 (64 * (lb - 1))) ∙ ap (λ k. 2 ^ k) e64 in
+  let vbn : value bn ≡ value b * 2 ^ s = known.shl_bits-bn.ensures.fits (omega (nf, ep)) in
+  let limbs-bn = rw known.deref.ensures.value at (known.deref.range-items) in
+  let h5 = rw known.deref.ensures.value at (known.element-value.is) in
+  let h6 = rw known.deref-2.ensures.value at (known.element-value-2.is) in
+  let lenbn : length bn ≡ n = sym known.len-n.ensures.value in
+  let bt = top1-bounds bn n btop limbs-bn lenbn (omega two) h5 in
+  let bt1 : value b * 2 ^ s < (btop + 1) * P = rw (sym vbn) (rw en at (bt.1)) in
+  let t2 = top2-bounds bn n btop bnext limbs-bn lenbn two h5 h6 in
+  let shorter : length a < lb → ⊥ =
+    λ h. grind (rw (known.cmp_limbs.ensures.shorter h) at (known.if-cmp_limbs-lt0.is)) in
+  let van : value an ≡ value a * 2 ^ s = known.shl_bits-an.ensures.value refl in
+  let lan : length an ≡ length a + 1 = omega (known.shl_bits-an.ensures.len) in
+  let em : known.m.result ≡ length a + 1 - lb = omega (known.m.is, known.len-4.ensures.value, lan, en) in
+  let el = known.vec!from_zero-q.ensures.elements in
+  let vq : value known.vec!from_zero-q.result ≡ 0 = rw el (value-zeros _) in
+  let pb = mul-le-mul_right {m = 1} {n = t0} P (omega t0pos) in
+  let ib = init-bound (value a) (value b) (length a) lb s (value-lt a known.ranges.a-items) (omega (tb.0, pb)) (omega shorter) (omega two) in
+  ( two
+  , omega (em, shorter)
+  , lenbn
+  , limbs-bn
+  , vbn
+  , h5
+  , h6
+  , norm-top (value b) t0 btop s P (tb.0) (lz.0) (lz.2) bt1
+  , known.ranges-value.value
+  , known.ranges-value-2.value
+  , t2.0
+  , t2.1
+  , omega known.base.is
+  , lz.2
+  , omega
+  , omega (em, lan, en, shorter)
+  , known.shl_bits-an.range-facts.1
+  , known.vec!from_zero-q.ensures.len
+  , omega (vq, value-take-le known.m.result known.vec!from_zero-q.result)
+  , rw (van, vq) omega
+  , rw (van, vbn, em) ib )
+
+-- The window an[j..] and its top limbs, at the start of step j.
+pub limbs-divmod_limbs-loop-qhat-init {𝓁} : limbs-divmod_limbs-loop-qhat-init-goal {𝓁}
+limbs-divmod_limbs-loop-qhat-init known =
+  let J = known.loop-j.invariant in
+  let an = known.loop-j.an in
+  let bn = known.shl_bits-bn.result in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let btop = known.element-value.value in
+  let bnext = known.element-value-2.value in
+  let u0 = known.element-value-3.value in
+  let u1 = known.element-value-4.value in
+  let num = known.num.result in
+  let ej : known.loop-j.j ≡ suc j = omega (known.j.is, known.loop-j-test.is) in
+  let h0 = rw known.deref-3.ensures.value at (known.element-value-3.is) in
+  let h1 = rw known.deref-4.ensures.value at (known.element-value-4.is) in
+  let en : num ≡ u0 * 2 ^ 64 + u1 = known.num.is ∙ join-limbs u0 u1 known.ranges-value-3.value known.ranges-value-4.value in
+  let anlt = rw ej at (J.20) in
+  let vlt = rw (J.2) at (value-lt bn (J.3)) in
+  let z = an-top-zero an (value bn) n j vlt anlt in
+  let lt : j + n < length an = omega (known.j.is, known.loop-j-test.is, J.14, J.15) in
+  let w3 = window3 an j n u0 u1 (J.0) lt h0 h1 z in
+  let f5 = rw (sym en) at w3 in
+  let f6 = value-take-lt (n - 2) (drop j an) (limbs-drop an j (J.16)) in
+  let f4 = window-lt an j (value bn) anlt in
+  let qi = qhat-init (value (drop j an)) (value bn) num u0 u1 (get_or an (j + n - 2) 0) _ _ btop bnext
+    f5 f6 (limbs-get-or an (j + n - 2) (J.16)) en known.ranges-value-4.value f4 (J.10) (J.11) (J.9) (J.7) in
+  ( rw (known.qhat.is, known.rhat.is) (sym (div-add-mod' num btop))
+  , rw known.qhat.is (qi.0)
+  , rw known.rhat.is (omega (mod-lt num {m = btop} (omega (J.7)), J.8))
+  , rw known.qhat.is (qi.1)
+  , f4
+  , f5
+  , f6
+  , z )
+
+-- Lowering qhat keeps num ≡ qhat · btop + rhat, and the loop ran because qhat · bn still exceeded the window.
+pub limbs-divmod_limbs-loop-qhat-preserved {𝓁} : limbs-divmod_limbs-loop-qhat-preserved-goal {𝓁}
+limbs-divmod_limbs-loop-qhat-preserved known =
+  let J = known.loop-j.invariant in
+  let I = known.loop-qhat.invariant in
+  let an = known.loop-j.an in
+  let bn = known.shl_bits-bn.result in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let btop = known.element-value.value in
+  let bnext = known.element-value-2.value in
+  let q = known.loop-qhat.qhat in
+  let r = known.loop-qhat.rhat in
+  let W = value (drop j an) in
+  let both : (1 ≤ q) × (W < q * value bn) =
+    elim known.after-if-qhat-base-2.branch [
+      inl way ↦
+        let big : 2 ^ 64 ≤ q = omega (way.if-qhat-base.is, J.12) in
+        (omega big, big-q W (value bn) q (I.4) big)
+    | inr way ↦
+        let h2 = rw way.deref-else-qhat-base.ensures.value at (way.element-value-5.is) in
+        let u2 : get_or an (j + n - 2) 0 ≡ way.element-value-5.value = get-or-some an (j + n - 2) _ h2 in
+        let jl = join-limbs r way.element-value-5.value (I.2) way.ranges-value-5.value in
+        let c : r * 2 ^ 64 + way.element-value-5.value < q * bnext = rw jl at (way.if-qhat-rhat.is) in
+        ( pos-of-lt-mul _ q bnext c
+        , knuth-correct W known.num.result way.element-value-5.value _ _ q r btop bnext (value bn)
+            (rw u2 at (I.5)) (I.6) (J.10) (I.0) c ) ] in
+  let e : known.qhat-2.result + 1 ≡ q = omega (known.qhat-2.is, both.0) in
+  ( rw (known.qhat-2.is, known.rhat-2.is) (qhat-dec known.num.result q btop r (both.0) (I.0))
+  , omega (known.qhat-2.is, I.1)
+  , omega (known.if-rhat-base.is, J.12)
+  , rw e (both.1)
+  , I.4
+  , I.5
+  , I.6
+  , I.7 )
+
+-- After the estimate loop, qhat ≤ 2⁶⁴, and qhat - 1 ≤ the digit ≤ qhat (Knuth's theorem B).
+pub limbs-divmod_limbs-loop-i-init {𝓁} : limbs-divmod_limbs-loop-i-init-goal {𝓁}
+limbs-divmod_limbs-loop-i-init known =
+  let J = known.loop-j.invariant in
+  let I = known.loop-qhat.invariant in
+  let an = known.loop-j.an in
+  let bn = known.shl_bits-bn.result in
+  let V = value bn in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let btop = known.element-value.value in
+  let bnext = known.element-value-2.value in
+  let num = known.num.result in
+  let q = known.loop-qhat.qhat in
+  let r = known.loop-qhat.rhat in
+  let W = value (drop j an) in
+  let u2 = get_or an (j + n - 2) 0 in
+  let lowW : (num * 2 ^ 64 + u2) * 2 ^ (64 * (n - 2)) ≤ W = omega (I.5) in
+  let facts : (known.after-loop-qhat.qhat ≤ 2 ^ 64)
+      × (W < (known.after-loop-qhat.qhat + 1) * V)
+      × ((known.after-loop-qhat.qhat - 1) * V ≤ W) =
+    elim known.after-loop-qhat.branch [
+      inl way ↦
+        let both : (1 ≤ q) × (W < q * V) =
+          elim way.after-if-qhat-base-2.branch [
+            inl w ↦
+              let big : 2 ^ 64 ≤ q = omega (w.if-qhat-base.is, J.12) in
+              (omega big, big-q W V q (I.4) big)
+          | inr w ↦
+              let h2 = rw w.deref-else-qhat-base.ensures.value at (w.element-value-5.is) in
+              let eu : u2 ≡ w.element-value-5.value = get-or-some an (j + n - 2) _ h2 in
+              let jl = join-limbs r w.element-value-5.value (I.2) w.ranges-value-5.value in
+              let c : r * 2 ^ 64 + w.element-value-5.value < q * bnext = rw jl at (w.if-qhat-rhat.is) in
+              ( pos-of-lt-mul _ q bnext c
+              , knuth-correct W num w.element-value-5.value _ _ q r btop bnext V (rw eu at (I.5)) (I.6) (J.10) (I.0) c ) ] in
+        let q' = way.qhat-2.result in
+        let r' = way.rhat-2.result in
+        let eq' : q' ≡ q - 1 = way.qhat-2.is in
+        let le : q' ≤ 2 ^ 64 = omega (eq', I.1) in
+        let dec : num ≡ q' * btop + r' = rw (eq', way.rhat-2.is) (qhat-dec num q btop r (both.0) (I.0)) in
+        let sp = small-prod q' bnext r' u2 le (J.9) (omega (way.if-rhat-base.is, J.12)) in
+        let e : q' + 1 ≡ q = omega (eq', both.0) in
+        rw way.qhat-is
+          ( le
+          , rw e (both.1)
+          , knuth-below W num u2 _ q' r' btop bnext V lowW (J.11) dec sp (omega (le, J.7)) )
+    | inr way ↦
+        let h2 = rw way.deref-else-qhat-base.ensures.value at (way.element-value-5.is) in
+        let eu : u2 ≡ way.element-value-5.value = get-or-some an (j + n - 2) _ h2 in
+        let jl = join-limbs r way.element-value-5.value (I.2) way.ranges-value-5.value in
+        let c : q * bnext ≤ r * 2 ^ 64 + u2 = rw (jl, sym eu) at (way.if-qhat-rhat.is) in
+        let lt : q < 2 ^ 64 = omega (way.if-qhat-base.is, J.12) in
+        rw way.qhat-is
+          ( omega lt
+          , I.3
+          , knuth-below W num u2 _ q r btop bnext V lowW (J.11) (I.0) c (omega (lt, J.7)) ) ] in
+  ( omega
+  , J.15
+  , J.16
+  , omega
+  , omega
+  , omega
+  , facts.0
+  , facts.1
+  , facts.2
+  , I.7 )
+
+-- One limb of an[j..] -= qhat · bn: the product's low limb and the borrow come off, its high limb carries on.
+pub limbs-divmod_limbs-loop-i-preserved {𝓁} : limbs-divmod_limbs-loop-i-preserved-goal {𝓁}
+limbs-divmod_limbs-loop-i-preserved known =
+  let J = known.loop-j.invariant in
+  let I = known.loop-i.invariant in
+  let an = known.loop-i.an in
+  let bn = known.shl_bits-bn.result in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let i = known.loop-i.i in
+  let qh = known.after-loop-qhat.qhat in
+  let y = known.element-value-5.value in
+  let x = known.element-value-6.value in
+  let p = known.p.result in
+  let bw = known.loop-i.borrow in
+  let d1 = known.overflowing_sub-d1.result in
+  let d2 = known.overflowing_sub-d2.result in
+  let hy = rw known.deref-5.ensures.value at (known.element-value-5.is) in
+  let hx = rw known.deref-6.ensures.value at (known.element-value-6.is) in
+  let next : known.i.result ≡ suc i = omega known.i.is in
+  let eo : known.borrow-deref_mut.new ≡ set an (i + j) d2.0 =
+    sym known.deref_mut.ensures.after ∙ known.end-value ∙ rw known.deref_mut.ensures.before refl in
+  let bb : known.after-if-b1.value ≡ (d1.1 || d2.1) =
+    elim known.after-if-b1.branch [
+      inl way ↦
+        elim way.after-if-b1-2.branch [
+          inl w ↦ rw (way.value-is, w.if-b1.is) refl
+        | inr w ↦ rw (way.value-is, w.if-b1.is, w.if-b2.is) refl ]
+    | inr way ↦ rw (way.value-is, way.if-b1.is, way.if-b2.is) refl ] in
+  let sb = sbb-n x (p % 2 ^ 64) bw known.ranges-value-6.value (mod-lt p {m = 2 ^ 64} omega) (I.4) in
+  let step : d2.0 + p % 2 ^ 64 + bw ≡ x + 2 ^ 64 * cond known.after-if-b1.value 1 0 =
+    rw (bb, known.overflowing_sub-d1.ensures.overflow, known.overflowing_sub-d2.ensures.overflow,
+        known.overflowing_sub-d2.ensures.value, known.overflowing_sub-d1.ensures.value) sb in
+  let ks = knuth-sub-step known.loop-j.an an bn i j x y p d2.0 bw (cond known.after-if-b1.value 1 0) qh
+    known.loop-i.carry hx (value-take-elem bn i y hy) known.p.is step (I.5) in
+  ( omega (next, known.loop-i-test.is)
+  , rw (eo, length-set an (i + j) d2.0) (I.1)
+  , rw eo (limbs-set an (i + j) d2.0 (I.2) known.overflowing_sub-d2.range-field-0)
+  , rw (known.carry.is, known.p.is) (carry-bound qh y known.loop-i.carry (I.6) known.ranges-value-5.value (I.3))
+  , cond-le known.after-if-b1.value
+  , rw (eo, next, known.carry.is) ks
+  , I.6
+  , I.7
+  , I.8
+  , rw (eo, drop-set_of_lt (j + n + 1) an (i + j) d2.0 (omega known.loop-i-test.is)) (I.9) )
+
+-- After the multiply-subtract: a borrow out of the top limb means qhat was positive.
+pub limbs-divmod_limbs-overflow_sub-qhat-then-b2 {𝓁} : limbs-divmod_limbs-overflow_sub-qhat-then-b2-goal {𝓁}
+limbs-divmod_limbs-overflow_sub-qhat-then-b2 known =
+  let J = known.loop-j.invariant in
+  let I = known.loop-i.invariant in
+  let an0 = known.loop-j.an in
+  let an = known.loop-i.an in
+  let bn = known.shl_bits-bn.result in
+  let V = value bn in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let qh = known.after-loop-qhat.qhat in
+  let P = 2 ^ (64 * j) in
+  let T = 2 ^ (64 * (j + n + 1)) in
+  let d1 = known.overflowing_sub-d1-2.result in
+  let d2 = known.overflowing_sub-d2-2.result in
+  let ein : known.loop-i.i ≡ n = omega (known.loop-i-test.is, I.0) in
+  let tn : take n bn ≡ bn = take_of_length-le bn (omega (J.2)) in
+  let inv = rw (ein, tn) at (I.5) in
+  let hx = rw known.deref-7.ensures.value at (known.element-value-5.is) in
+  let ts = top-sub an0 an j n known.element-value-5.value known.loop-i.carry known.loop-i.borrow d1.0 d2.0 d1.1 d2.1
+    (qh * V * P) hx known.ranges-value-5.value (I.3) (I.4) known.overflowing_sub-d1-2.ensures.value
+    known.overflowing_sub-d1-2.ensures.overflow known.overflowing_sub-d2-2.ensures.value
+    known.overflowing_sub-d2-2.ensures.overflow inv in
+  let S' = set an (j + n) d2.0 in
+  let e2 : known.borrow-deref_mut-2.new ≡ S' =
+    sym known.deref_mut-2.ensures.after ∙ known.end-value ∙ rw known.deref_mut-2.ensures.before refl in
+  let lenS : length S' ≡ known.m.result + n = rw (length-set an (j + n) d2.0) (I.1) in
+  let limS : Limbs S' = limbs-set an (j + n) d2.0 (I.2) known.overflowing_sub-d2-2.range-field-0 in
+  let zS : value (drop (j + n + 1) S') ≡ 0 = rw (drop-set_of_lt (j + n + 1) an (j + n) d2.0 omega) (I.9) in
+  let ltS : value S' < T = value-lt-drop-zero S' (j + n + 1) limS zS in
+  let g : qh * V * P ≡ qh * (V * P) = grind in
+  let bt : cond {A = ℕ} (d1.1 || d2.1) 1 0 ≡ 1 =
+    elim known.after-if-b1-4.branch [
+      inl w ↦ rw w.if-b1-2.is refl
+    | inr w ↦ rw (w.if-b1-2.is, w.if-b2-else-b1.is) refl ] in
+  let tt : value S' + qh * V * P ≡ value an0 + 1 * T = rw bt at ts in
+  q-pos (value S') qh (V * P) (value an0) T (omega (tt, g)) ltS
+
+pub limbs-divmod_limbs-loop-i-then-b2-init {𝓁} : limbs-divmod_limbs-loop-i-then-b2-init-goal {𝓁}
+limbs-divmod_limbs-loop-i-then-b2-init known =
+  let J = known.loop-j.invariant in
+  let I = known.loop-i.invariant in
+  let an0 = known.loop-j.an in
+  let an = known.loop-i.an in
+  let bn = known.shl_bits-bn.result in
+  let V = value bn in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let qh = known.after-loop-qhat.qhat in
+  let P = 2 ^ (64 * j) in
+  let T = 2 ^ (64 * (j + n + 1)) in
+  let d1 = known.overflowing_sub-d1-2.result in
+  let d2 = known.overflowing_sub-d2-2.result in
+  let ein : known.loop-i.i ≡ n = omega (known.loop-i-test.is, I.0) in
+  let tn : take n bn ≡ bn = take_of_length-le bn (omega (J.2)) in
+  let inv = rw (ein, tn) at (I.5) in
+  let hx = rw known.deref-7.ensures.value at (known.element-value-5.is) in
+  let ts = top-sub an0 an j n known.element-value-5.value known.loop-i.carry known.loop-i.borrow d1.0 d2.0 d1.1 d2.1
+    (qh * V * P) hx known.ranges-value-5.value (I.3) (I.4) known.overflowing_sub-d1-2.ensures.value
+    known.overflowing_sub-d1-2.ensures.overflow known.overflowing_sub-d2-2.ensures.value
+    known.overflowing_sub-d2-2.ensures.overflow inv in
+  let S' = set an (j + n) d2.0 in
+  let e2 : known.borrow-deref_mut-2.new ≡ S' =
+    sym known.deref_mut-2.ensures.after ∙ known.end-value ∙ rw known.deref_mut-2.ensures.before refl in
+  let lenS : length S' ≡ known.m.result + n = rw (length-set an (j + n) d2.0) (I.1) in
+  let limS : Limbs S' = limbs-set an (j + n) d2.0 (I.2) known.overflowing_sub-d2-2.range-field-0 in
+  let zS : value (drop (j + n + 1) S') ≡ 0 = rw (drop-set_of_lt (j + n + 1) an (j + n) d2.0 omega) (I.9) in
+  let ltS : value S' < T = value-lt-drop-zero S' (j + n + 1) limS zS in
+  let g : qh * V * P ≡ qh * (V * P) = grind in
+  (omega, rw e2 lenS, rw e2 limS, omega, rw e2 zS)
+
+-- One limb of the add-back an[j..] += bn.
+pub limbs-divmod_limbs-loop-i-then-b2-preserved {𝓁} : limbs-divmod_limbs-loop-i-then-b2-preserved-goal {𝓁}
+limbs-divmod_limbs-loop-i-then-b2-preserved known =
+  let bn = known.shl_bits-bn.result in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let B = known.loop-i-then-b2.invariant in
+  let ab = known.loop-i-then-b2.an in
+  let i = known.loop-i-then-b2.i in
+  let c = known.loop-i-then-b2.c in
+  let z = known.element-value-7.value in
+  let y = known.element-value-8.value in
+  let s1 = known.overflowing_add-s1.result in
+  let s2 = known.overflowing_add-s2.result in
+  let ei : i + j ≡ j + i = omega in
+  let hz = rw (known.deref-then-b2.ensures.value, ei) at (known.element-value-7.is) in
+  let hy = rw known.deref-then-b2-2.ensures.value at (known.element-value-8.is) in
+  let next : known.i.result ≡ suc i = omega known.i.is in
+  let e3 : suc i + j ≡ j + suc i = omega in
+  let eo : known.borrow-deref_mut-then-b2.new ≡ set ab (i + j) s2.0 =
+    sym known.deref_mut-then-b2.ensures.after ∙ known.end-value-2 ∙ rw known.deref_mut-then-b2.ensures.before refl in
+  let bb : known.after-if-c1.value ≡ (s1.1 || s2.1) =
+    elim known.after-if-c1.branch [
+      inl way ↦
+        elim way.after-if-c1-then-b2.branch [
+          inl w ↦ rw (way.value-is, w.if-c1.is) refl
+        | inr w ↦ rw (way.value-is, w.if-c1.is, w.if-c2.is) refl ]
+    | inr way ↦ rw (way.value-is, way.if-c1.is, way.if-c2.is) refl ] in
+  let a = adc z y c known.ranges-value-6.value known.ranges-value-7.value in
+  let step : s2.0 + 2 ^ 64 * cond known.after-if-c1.value 1 0 ≡ z + y + cond c 1 0 =
+    rw (bb, known.overflowing_add-s1.ensures.overflow, known.overflowing_add-s2.ensures.overflow,
+        known.overflowing_add-s2.ensures.value, known.overflowing_add-s1.ensures.value) a in
+  let ss = shifted-step known.borrow-deref_mut-2.new ab bn j i z y s2.0 (cond c 1 0) (cond known.after-if-c1.value 1 0)
+    hz (value-take-elem bn i y hy) step (rw ei at (B.3)) in
+  ( omega (next, known.loop-i-then-b2-test.is)
+  , rw (eo, length-set ab (i + j) s2.0) (B.1)
+  , rw eo (limbs-set ab (i + j) s2.0 (B.2) known.overflowing_add-s2.range-field-0)
+  , rw (eo, ei, next, e3) ss
+  , rw (eo, drop-set_of_lt (j + n + 1) ab (i + j) s2.0 (omega known.loop-i-then-b2-test.is)) (B.4) )
+
+-- The digit stored in q fits a limb.
+pub limbs-divmod_limbs-cast-deref_mut-2 {𝓁} : limbs-divmod_limbs-cast-deref_mut-2-goal {𝓁}
+limbs-divmod_limbs-cast-deref_mut-2 known =
+  let J = known.loop-j.invariant in
+  let I = known.loop-i.invariant in
+  let an0 = known.loop-j.an in
+  let an = known.loop-i.an in
+  let bn = known.shl_bits-bn.result in
+  let V = value bn in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let qh = known.after-loop-qhat.qhat in
+  let P = 2 ^ (64 * j) in
+  let T = 2 ^ (64 * (j + n + 1)) in
+  let d1 = known.overflowing_sub-d1-2.result in
+  let d2 = known.overflowing_sub-d2-2.result in
+  let ein : known.loop-i.i ≡ n = omega (known.loop-i-test.is, I.0) in
+  let tn : take n bn ≡ bn = take_of_length-le bn (omega (J.2)) in
+  let inv = rw (ein, tn) at (I.5) in
+  let hx = rw known.deref-7.ensures.value at (known.element-value-5.is) in
+  let ts = top-sub an0 an j n known.element-value-5.value known.loop-i.carry known.loop-i.borrow d1.0 d2.0 d1.1 d2.1
+    (qh * V * P) hx known.ranges-value-5.value (I.3) (I.4) known.overflowing_sub-d1-2.ensures.value
+    known.overflowing_sub-d1-2.ensures.overflow known.overflowing_sub-d2-2.ensures.value
+    known.overflowing_sub-d2-2.ensures.overflow inv in
+  let S' = set an (j + n) d2.0 in
+  let e2 : known.borrow-deref_mut-2.new ≡ S' =
+    sym known.deref_mut-2.ensures.after ∙ known.end-value ∙ rw known.deref_mut-2.ensures.before refl in
+  let lenS : length S' ≡ known.m.result + n = rw (length-set an (j + n) d2.0) (I.1) in
+  let limS : Limbs S' = limbs-set an (j + n) d2.0 (I.2) known.overflowing_sub-d2-2.range-field-0 in
+  let zS : value (drop (j + n + 1) S') ≡ 0 = rw (drop-set_of_lt (j + n + 1) an (j + n) d2.0 omega) (I.9) in
+  let ltS : value S' < T = value-lt-drop-zero S' (j + n + 1) limS zS in
+  let g : qh * V * P ≡ qh * (V * P) = grind in
+  let L = value (take j an0) in
+  let W = value (drop j an0) in
+  let sp = value-split j an0 in
+  let Llt = value-take-lt j an0 (J.16) in
+  let R : (length known.after-if-b1-3.an ≡ known.m.result + n) × Limbs known.after-if-b1-3.an
+      × (value known.after-if-b1-3.an + known.after-if-b1-3.qhat * V * P ≡ value an0)
+      × (value known.after-if-b1-3.an < V * P) =
+    elim known.after-if-b1-3.branch [
+      inl way ↦
+        let bt : cond {A = ℕ} (d1.1 || d2.1) 1 0 ≡ 1 =
+          elim way.after-if-b1-4.branch [
+            inl w ↦ rw w.if-b1-2.is refl
+          | inr w ↦ rw (w.if-b1-2.is, w.if-b2-else-b1.is) refl ] in
+        let B = way.loop-i-then-b2.invariant in
+        let ab = way.loop-i-then-b2.an in
+        let c = way.loop-i-then-b2.c in
+        let ei : way.loop-i-then-b2.i ≡ n = omega (way.loop-i-then-b2-test.is, B.0) in
+        let eb = rw (ei, tn, e2) at (B.3) in
+        let hxb = rw way.deref-then-b2-3.ensures.value at (way.element-value-7.is) in
+        let w = (way.element-value-7.value + cond c 1 0) % 2 ^ 64 in
+        let ta = top-add ab (j + n) way.element-value-7.value (cond c 1 0) hxb in
+        let ea : known.after-if-b1-3.an ≡ set ab (j + n) w =
+          way.an-is ∙ sym way.deref_mut-then-b2-2.ensures.after ∙ way.end-value-2
+            ∙ rw (way.deref_mut-then-b2-2.ensures.before, way.wrapping_add-deref_mut.ensures.value) refl in
+        let limA : Limbs (set ab (j + n) w) = limbs-set ab (j + n) w (B.2) (mod-lt _ {m = 2 ^ 64} omega) in
+        let zA : value (drop (j + n + 1) (set ab (j + n) w)) ≡ 0 = rw (drop-set_of_lt (j + n + 1) ab (j + n) w omega) (B.4) in
+        let ltA = value-lt-drop-zero (set ab (j + n) w) (j + n + 1) limA zA in
+        let e3 : 64 * suc (j + n) ≡ 64 * (j + n + 1) = omega in
+        let e4 : 64 * (n + j) ≡ 64 * (j + n) = omega in
+        let ovf = (way.element-value-7.value + cond c 1 0) / 2 ^ 64 in
+        let sum : value (set ab (j + n) w) + ovf * T ≡ value S' + V * P =
+          omega (rw e3 at ta, rw e4 at eb) in
+        let tt : value S' + qh * V * P ≡ value an0 + 1 * T = rw bt at ts in
+        let kd = knuth-done1 (value an0) V P L W qh (value S') (value (set ab (j + n) w)) ovf T
+          sp Llt (I.8) (omega (tt, g)) ltS sum ltA
+          (omega (way.ranges-value-6.value, cond-le c)) in
+        let eq : known.after-if-b1-3.qhat ≡ qh - 1 = way.qhat-is ∙ way.qhat-2.is in
+        rw (ea, eq)
+          ( rw (length-set ab (j + n) w) (B.1)
+          , limA
+          , kd.1
+          , kd.2 )
+    | inr way ↦
+        let bt : cond {A = ℕ} (d1.1 || d2.1) 1 0 ≡ 0 = rw (way.if-b1-2.is, way.if-b2-else-b1.is) refl in
+        let tt : value S' + qh * V * P ≡ value an0 + 0 * T = rw bt at ts in
+        let S0 : value S' + qh * V * P ≡ value an0 = omega tt in
+        rw (way.an-is, way.qhat-is, e2)
+          ( lenS
+          , limS
+          , S0
+          , knuth-done0 (value an0) V P L W qh (value S') sp Llt (I.7) S0 ) ] in
+  let ej : known.loop-j.j ≡ suc j = omega (known.j.is, known.loop-j-test.is) in
+  q-lt (value known.after-if-b1-3.an) known.after-if-b1-3.qhat V j (value an0) (R.2) (rw ej at (J.20))
+
+-- Step j ends with qhat the digit: an + q · bn keeps its value and an is below bn at place j.
+pub limbs-divmod_limbs-loop-j-preserved {𝓁} : limbs-divmod_limbs-loop-j-preserved-goal {𝓁}
+limbs-divmod_limbs-loop-j-preserved known =
+  let J = known.loop-j.invariant in
+  let I = known.loop-i.invariant in
+  let an0 = known.loop-j.an in
+  let an = known.loop-i.an in
+  let bn = known.shl_bits-bn.result in
+  let V = value bn in
+  let n = known.len-n.result in
+  let j = known.j.result in
+  let qh = known.after-loop-qhat.qhat in
+  let P = 2 ^ (64 * j) in
+  let T = 2 ^ (64 * (j + n + 1)) in
+  let d1 = known.overflowing_sub-d1-2.result in
+  let d2 = known.overflowing_sub-d2-2.result in
+  let ein : known.loop-i.i ≡ n = omega (known.loop-i-test.is, I.0) in
+  let tn : take n bn ≡ bn = take_of_length-le bn (omega (J.2)) in
+  let inv = rw (ein, tn) at (I.5) in
+  let hx = rw known.deref-7.ensures.value at (known.element-value-5.is) in
+  let ts = top-sub an0 an j n known.element-value-5.value known.loop-i.carry known.loop-i.borrow d1.0 d2.0 d1.1 d2.1
+    (qh * V * P) hx known.ranges-value-5.value (I.3) (I.4) known.overflowing_sub-d1-2.ensures.value
+    known.overflowing_sub-d1-2.ensures.overflow known.overflowing_sub-d2-2.ensures.value
+    known.overflowing_sub-d2-2.ensures.overflow inv in
+  let S' = set an (j + n) d2.0 in
+  let e2 : known.borrow-deref_mut-2.new ≡ S' =
+    sym known.deref_mut-2.ensures.after ∙ known.end-value ∙ rw known.deref_mut-2.ensures.before refl in
+  let lenS : length S' ≡ known.m.result + n = rw (length-set an (j + n) d2.0) (I.1) in
+  let limS : Limbs S' = limbs-set an (j + n) d2.0 (I.2) known.overflowing_sub-d2-2.range-field-0 in
+  let zS : value (drop (j + n + 1) S') ≡ 0 = rw (drop-set_of_lt (j + n + 1) an (j + n) d2.0 omega) (I.9) in
+  let ltS : value S' < T = value-lt-drop-zero S' (j + n + 1) limS zS in
+  let g : qh * V * P ≡ qh * (V * P) = grind in
+  let L = value (take j an0) in
+  let W = value (drop j an0) in
+  let sp = value-split j an0 in
+  let Llt = value-take-lt j an0 (J.16) in
+  let R : (length known.after-if-b1-3.an ≡ known.m.result + n) × Limbs known.after-if-b1-3.an
+      × (value known.after-if-b1-3.an + known.after-if-b1-3.qhat * V * P ≡ value an0)
+      × (value known.after-if-b1-3.an < V * P) =
+    elim known.after-if-b1-3.branch [
+      inl way ↦
+        let bt : cond {A = ℕ} (d1.1 || d2.1) 1 0 ≡ 1 =
+          elim way.after-if-b1-4.branch [
+            inl w ↦ rw w.if-b1-2.is refl
+          | inr w ↦ rw (w.if-b1-2.is, w.if-b2-else-b1.is) refl ] in
+        let B = way.loop-i-then-b2.invariant in
+        let ab = way.loop-i-then-b2.an in
+        let c = way.loop-i-then-b2.c in
+        let ei : way.loop-i-then-b2.i ≡ n = omega (way.loop-i-then-b2-test.is, B.0) in
+        let eb = rw (ei, tn, e2) at (B.3) in
+        let hxb = rw way.deref-then-b2-3.ensures.value at (way.element-value-7.is) in
+        let w = (way.element-value-7.value + cond c 1 0) % 2 ^ 64 in
+        let ta = top-add ab (j + n) way.element-value-7.value (cond c 1 0) hxb in
+        let ea : known.after-if-b1-3.an ≡ set ab (j + n) w =
+          way.an-is ∙ sym way.deref_mut-then-b2-2.ensures.after ∙ way.end-value-2
+            ∙ rw (way.deref_mut-then-b2-2.ensures.before, way.wrapping_add-deref_mut.ensures.value) refl in
+        let limA : Limbs (set ab (j + n) w) = limbs-set ab (j + n) w (B.2) (mod-lt _ {m = 2 ^ 64} omega) in
+        let zA : value (drop (j + n + 1) (set ab (j + n) w)) ≡ 0 = rw (drop-set_of_lt (j + n + 1) ab (j + n) w omega) (B.4) in
+        let ltA = value-lt-drop-zero (set ab (j + n) w) (j + n + 1) limA zA in
+        let e3 : 64 * suc (j + n) ≡ 64 * (j + n + 1) = omega in
+        let e4 : 64 * (n + j) ≡ 64 * (j + n) = omega in
+        let ovf = (way.element-value-7.value + cond c 1 0) / 2 ^ 64 in
+        let sum : value (set ab (j + n) w) + ovf * T ≡ value S' + V * P =
+          omega (rw e3 at ta, rw e4 at eb) in
+        let tt : value S' + qh * V * P ≡ value an0 + 1 * T = rw bt at ts in
+        let kd = knuth-done1 (value an0) V P L W qh (value S') (value (set ab (j + n) w)) ovf T
+          sp Llt (I.8) (omega (tt, g)) ltS sum ltA
+          (omega (way.ranges-value-6.value, cond-le c)) in
+        let eq : known.after-if-b1-3.qhat ≡ qh - 1 = way.qhat-is ∙ way.qhat-2.is in
+        rw (ea, eq)
+          ( rw (length-set ab (j + n) w) (B.1)
+          , limA
+          , kd.1
+          , kd.2 )
+    | inr way ↦
+        let bt : cond {A = ℕ} (d1.1 || d2.1) 1 0 ≡ 0 = rw (way.if-b1-2.is, way.if-b2-else-b1.is) refl in
+        let tt : value S' + qh * V * P ≡ value an0 + 0 * T = rw bt at ts in
+        let S0 : value S' + qh * V * P ≡ value an0 = omega tt in
+        rw (way.an-is, way.qhat-is, e2)
+          ( lenS
+          , limS
+          , S0
+          , knuth-done0 (value an0) V P L W qh (value S') sp Llt (I.7) S0 ) ] in
+  let ej : known.loop-j.j ≡ suc j = omega (known.j.is, known.loop-j-test.is) in
+  let q = known.loop-j.q in
+  let qf = known.after-if-b1-3.qhat in
+  let eq : known.borrow-deref_mut-3.new ≡ set q j qf =
+    sym known.deref_mut-3.ensures.after ∙ known.end-value-2 ∙ rw known.deref_mut-3.ensures.before refl in
+  let hz = rw known.deref_mut-3.ensures.before at (known.element-value-7.is) in
+  let zt = zero-of-take q j known.element-value-7.value (rw ej at (J.18)) hz in
+  let vs = value-set q j known.element-value-7.value qf hz in
+  let vq : value (set q j qf) ≡ value q + qf * P = omega (rw (zt.1) at vs) in
+  ( J.0, J.1, J.2, J.3, J.4, J.5, J.6, J.7, J.8, J.9, J.10, J.11, J.12, J.13
+  , omega (known.j.is, known.loop-j-test.is, J.14)
+  , R.0
+  , R.1
+  , rw (eq, length-set q j qf) (J.17)
+  , rw (eq, take-set_of_le j q j qf omega) (zt.0)
+  , rw eq (j-step (value known.after-if-b1-3.an) qf V P (value an0) (value q) (value (set q j qf)) _ vq (R.2) (J.19))
+  , R.3 )
+
+-- Shifting the remainder back: r gets an's limb i shifted down by s, with limb i + 1's low bits on top.
+pub limbs-divmod_limbs-loop-i-2-preserved {𝓁} : limbs-divmod_limbs-loop-i-2-preserved-goal {𝓁}
+limbs-divmod_limbs-loop-i-2-preserved known =
+  let J = known.loop-j.invariant in
+  let L = known.loop-i-2.invariant in
+  let an = known.loop-j.an in
+  let r = known.loop-i-2.r in
+  let i = known.loop-i-2.i in
+  let s = known.leading_zeros-s.result in
+  let v = known.if-s-eq0.value in
+  let lo = get_or an i 0 in
+  let hi = get_or an (suc i) 0 in
+  let ilt : i < known.len-n.result = known.loop-i-2-test.is in
+  let lan : suc i < length an = omega (J.15, J.1, ilt) in
+  let hlo : get_elem? an i ≡ Some lo = get_elem?-eq-get_or an 0 {n = i} (omega lan) in
+  let hhi : get_elem? an (suc i) ≡ Some hi = get_elem?-eq-get_or an 0 {n = suc i} lan in
+  let e1 : i + 1 ≡ suc i = omega in
+  let hv : v * 2 ^ s + lo % 2 ^ s ≡ lo + hi % 2 ^ s * 2 ^ 64 =
+    elim known.if-s-eq0.branch [
+      inl way ↦
+        let h3 = rw way.deref-deref_mut.ensures.value at (way.element-value-3.is) in
+        let ev : v ≡ lo = way.value-is ∙ sym (get-or-some an i _ h3) in
+        rw (ev, way.if-s-eq0.is) omega
+    | inr way ↦
+        let h3 = rw way.deref-else-s-eq0.ensures.value at (way.element-value-3.is) in
+        let h4 = rw (way.deref-else-s-eq0-2.ensures.value, e1) at (way.element-value-4.is) in
+        let e3 : way.element-value-3.value ≡ lo = sym (get-or-some an i _ h3) in
+        let e4 : way.element-value-4.value ≡ hi = sym (get-or-some an (suc i) _ h4) in
+        rw (way.value-is, e3, e4) (unshift-limb lo hi s (omega way.if-s-eq0.is) (J.13) (limbs-get-or an i (J.16))) ] in
+  let eo : known.borrow-deref_mut-4.new ≡ set r i v =
+    sym known.deref_mut-4.ensures.after ∙ known.end-value ∙ rw known.deref_mut-4.ensures.before refl in
+  let next : known.i.result ≡ suc i = omega known.i.is in
+  let us = unshift-step r an i s v lo hi (get_or an 0 0 % 2 ^ s) (omega (L.1, ilt)) hlo hhi hv (L.2) in
+  ( omega (next, ilt)
+  , rw (eo, length-set r i v) (L.1)
+  , rw (eo, next) us )
+
+-- a · 2^s = an + q · bn with an < bn, so a = q · b + r once 2^s cancels.
+pub limbs-divmod_limbs-returns {𝓁} : limbs-divmod_limbs-returns-goal {𝓁}
+limbs-divmod_limbs-returns known ta tb =
+  let J = known.loop-j.invariant in
+  let L = known.loop-i-2.invariant in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let an = known.loop-j.an in
+  let bn = known.shl_bits-bn.result in
+  let r = known.loop-i-2.r in
+  let s = known.leading_zeros-s.result in
+  let n = known.len-n.result in
+  let ei : known.loop-i-2.i ≡ n = omega (known.loop-i-2-test.is, L.0) in
+  let ej : known.loop-j.j ≡ 0 = omega known.loop-j-test.is in
+  let tr : take n r ≡ r = take_of_length-le r (omega (L.1)) in
+  let vlt : value bn < 2 ^ (64 * n) = rw (J.2) at (value-lt bn (J.3)) in
+  let alt : value an < value bn = omega (rw ej at (J.20)) in
+  let pos = pow-le-pow_right {n = 2} omega {i = 0} {j = s} omega in
+  let ud = unshift-done r an n s (get_or an 0 0 % 2 ^ s) (value known.loop-j.q) (value b) (value a)
+    (rw ei at (L.2)) (mod-lt _ {m = 2 ^ s} (omega pos)) (omega (alt, vlt)) (rw (J.4) at (J.19)) in
+  omega (rw tr at (ud.0))
+
+pub limbs-divmod_limbs-returns-clause-rem {𝓁} : limbs-divmod_limbs-returns-clause-rem-goal {𝓁}
+limbs-divmod_limbs-returns-clause-rem known ta tb lb =
+  let J = known.loop-j.invariant in
+  let L = known.loop-i-2.invariant in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let an = known.loop-j.an in
+  let bn = known.shl_bits-bn.result in
+  let r = known.loop-i-2.r in
+  let s = known.leading_zeros-s.result in
+  let n = known.len-n.result in
+  let ei : known.loop-i-2.i ≡ n = omega (known.loop-i-2-test.is, L.0) in
+  let ej : known.loop-j.j ≡ 0 = omega known.loop-j-test.is in
+  let tr : take n r ≡ r = take_of_length-le r (omega (L.1)) in
+  let vlt : value bn < 2 ^ (64 * n) = rw (J.2) at (value-lt bn (J.3)) in
+  let alt : value an < value bn = omega (rw ej at (J.20)) in
+  let pos = pow-le-pow_right {n = 2} omega {i = 0} {j = s} omega in
+  let ud = unshift-done r an n s (get_or an 0 0 % 2 ^ s) (value known.loop-j.q) (value b) (value a)
+    (rw ei at (L.2)) (mod-lt _ {m = 2 ^ s} (omega pos)) (omega (alt, vlt)) (rw (J.4) at (J.19)) in
+  lt_of_mul-lt-mul_right (2 ^ s) (omega (rw tr at (ud.1), alt, J.4))

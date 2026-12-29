@@ -7,7 +7,7 @@
 // Multiplication is schoolbook below `KARATSUBA` limbs and Karatsuba above; division is Knuth's algorithm D
 // (TAOCP vol. 2, 4.3.1). The tests below check them against each other and against the defining identities.
 
-use crate::limbs::{add_limbs, cmp_limbs, mul_limbs, sub_in_place, trim};
+use crate::limbs::{add_limbs, cmp_limbs, divmod_limbs, divmod_small, mul_limbs, shl_bits, sub_in_place, trim};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -23,108 +23,6 @@ fn from_limbs(mut v: Vec<u64>) -> Nat {
         1 => Nat::Small(v[0]),
         _ => Nat::Big(Rc::new(v)),
     }
-}
-
-// (a / d, a % d) for a one-limb d != 0.
-fn divmod_small(a: &[u64], d: u64) -> (Vec<u64>, u64) {
-    let mut q = vec![0u64; a.len()];
-    let mut r: u128 = 0;
-    let mut i = a.len();
-    while i > 0 {
-        i -= 1;
-        let cur = (r << 64) | (a[i] as u128);
-        q[i] = (cur / d as u128) as u64;
-        r = cur % d as u128;
-    }
-    (q, r as u64)
-}
-
-// a << s for s < 64, with the limb shifted out on top when `extra`.
-fn shl_bits(a: &[u64], s: u32, extra: bool) -> Vec<u64> {
-    let mut out = Vec::with_capacity(a.len() + 1);
-    let mut carry = 0u64;
-    for &x in a {
-        out.push(if s == 0 { x } else { (x << s) | carry });
-        carry = if s == 0 { 0 } else { x >> (64 - s) };
-    }
-    if extra {
-        out.push(carry);
-    }
-    out
-}
-
-// (a / b, a % b) with b != 0 and no leading zero limbs, by Knuth's algorithm D.
-fn divmod_limbs(a: &[u64], b: &[u64]) -> (Vec<u64>, Vec<u64>) {
-    if cmp_limbs(a, b) < 0 {
-        return (Vec::new(), a.to_vec());
-    }
-    if b.len() == 1 {
-        let (q, r) = divmod_small(a, b[0]);
-        return (q, vec![r]);
-    }
-    // normalize: the divisor's top limb gets its top bit set, which keeps each quotient estimate within 2 of the digit
-    let s = b[b.len() - 1].leading_zeros();
-    let bn = shl_bits(b, s, false);
-    let mut an = shl_bits(a, s, true);
-    let n = bn.len();
-    let m = an.len() - n;
-    let mut q = vec![0u64; m];
-    let (btop, bnext) = (bn[n - 1] as u128, bn[n - 2] as u128);
-    let base: u128 = 1 << 64;
-    let mut j = m;
-    while j > 0 {
-        j -= 1;
-        // estimate the quotient digit from the remainder's top two limbs, corrected with the divisor's second limb
-        let num = ((an[j + n] as u128) << 64) | an[j + n - 1] as u128;
-        let mut qhat = num / btop;
-        let mut rhat = num % btop;
-        while qhat >= base || qhat * bnext > ((rhat << 64) | an[j + n - 2] as u128) {
-            qhat -= 1;
-            rhat += btop;
-            if rhat >= base {
-                break;
-            }
-        }
-        // an[j..=j+n] -= qhat * bn
-        let mut borrow: u64 = 0;
-        let mut carry: u128 = 0;
-        let mut i = 0;
-        while i < n {
-            let p = qhat * bn[i] as u128 + carry;
-            carry = p >> 64;
-            let (d1, b1) = an[i + j].overflowing_sub(p as u64);
-            let (d2, b2) = d1.overflowing_sub(borrow);
-            an[i + j] = d2;
-            borrow = (b1 || b2) as u64;
-            i += 1;
-        }
-        let (d1, b1) = an[j + n].overflowing_sub(carry as u64);
-        let (d2, b2) = d1.overflowing_sub(borrow);
-        an[j + n] = d2;
-        if b1 || b2 {
-            // the estimate was one too large: add the divisor back
-            qhat -= 1;
-            let mut c = false;
-            let mut i = 0;
-            while i < n {
-                let (s1, c1) = an[i + j].overflowing_add(bn[i]);
-                let (s2, c2) = s1.overflowing_add(c as u64);
-                an[i + j] = s2;
-                c = c1 || c2;
-                i += 1;
-            }
-            an[j + n] = an[j + n].wrapping_add(c as u64);
-        }
-        q[j] = qhat as u64;
-    }
-    // the remainder is an[..n] >> s (an[n] is 0 now)
-    let mut r = vec![0u64; n];
-    let mut i = 0;
-    while i < n {
-        r[i] = if s == 0 { an[i] } else { (an[i] >> s) | (an[i + 1] << (64 - s)) };
-        i += 1;
-    }
-    (q, r)
 }
 
 impl Nat {

@@ -8,6 +8,7 @@
 // accelerated operations (like GMP in the Lean kernel). Every definition, including the prelude's, goes through here.
 
 use crate::nat::Nat;
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
@@ -952,7 +953,13 @@ pub struct Env {
     pub mode: Safety,
     // Whether to keep notes to itself: all but one of the threads of `lll export -j` do, as they print the same ones.
     pub quiet: bool,
+    // The literal kinds (`LIT_*` bits) whose constants were found to have their standard shapes (`literal_shape`).
+    pub lits_ok: Cell<u8>,
 }
+
+pub const LIT_NAT: u8 = 1;
+pub const LIT_BYTES: u8 = 2;
+pub const LIT_STR: u8 = 4;
 
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
 pub enum Safety {
@@ -1016,7 +1023,123 @@ impl Env {
             mode: Safety::Safe,
             quiet: false,
             trusted: false,
+            lits_ok: Cell::new(0),
         }
+    }
+
+    // Literals are notation for terms of the prelude: `2` for `Nat.succ (Nat.succ Nat.zero)`, `"a"` for
+    // `String.ofList [Char.ofNat 97]`, taken apart (Lean 4.38) into the bytes `ByteArray.mk (Array.mk [UInt8.ofNat 97])`.
+    // Lean trusts the prelude to give these constants their usual shapes. lll checks them before the first literal of
+    // each kind is typed, so that a forged prelude cannot make a literal inhabit an empty or wrong type (the arena's
+    // `bad-prelude/*-lit`). The shapes are those of Lean 4.33 to 4.38.
+    pub fn literal_shape(&self, kind: u8) -> Result<(), String> {
+        if self.lits_ok.get() & kind != 0 {
+            return Ok(());
+        }
+        let ok =
+            self.nat_shape() && (kind == LIT_NAT || self.bytes_shape() && (kind == LIT_BYTES || self.string_shape()));
+        if !ok {
+            let what = match kind {
+                LIT_NAT => "a numeral needs `Nat` with its standard shape",
+                LIT_BYTES => "a byte array literal needs `ByteArray`, `Array`, `List`, `UInt8` and `Nat` with their standard shapes",
+                _ => "a string literal needs `String`, `String.ofList`, `Char.ofNat`, `ByteArray`, `List` and `Nat` with their standard shapes",
+            };
+            return Err(what.to_string());
+        }
+        self.lits_ok.set(self.lits_ok.get() | kind);
+        Ok(())
+    }
+
+    // A safe constant with `nlp` universe parameters: its id, its type at universe 0, and its kind.
+    fn std_const(&self, name: &str, nlp: usize) -> Option<(u32, E, &Kind)> {
+        let c = self.find(name)?;
+        let k = &self.consts[c as usize];
+        if self.safety.contains_key(&c) || k.lparams.len() != nlp {
+            return None;
+        }
+        Some((c, inst_lparams(&k.ty, &k.ps, &vec![Level::Zero; nlp]), &k.kind))
+    }
+
+    // An inductive type alone in its block, with no indices, the type `ty` and the constructors `ctors`, in this order.
+    fn std_ind(&self, name: &str, nlp: usize, ty: &E, ctors: &[&str]) -> Option<u32> {
+        match self.std_const(name, nlp)? {
+            (c, t, Kind::Ind(iv))
+                if iv.nindices == 0
+                    && iv.all[..] == [c]
+                    && expr_eq(&t, ty)
+                    && iv.ctors.len() == ctors.len()
+                    && iv.ctors.iter().zip(ctors).all(|(k, n)| self.consts[*k as usize].name == *n) =>
+            {
+                Some(c)
+            }
+            _ => None,
+        }
+    }
+
+    // A safe constant of type `ty` (at universe 0); a definition if `defn`, so its value proves `ty` inhabited.
+    fn std_typed(&self, name: &str, nlp: usize, ty: &E, defn: bool) -> bool {
+        match self.std_const(name, nlp) {
+            Some((_, t, k)) => expr_eq(&t, ty) && (!defn || matches!(k, Kind::Defn(_, _))),
+            None => false,
+        }
+    }
+
+    fn nat_shape(&self) -> bool {
+        let ty = mk_sort(lsucc(&Level::Zero));
+        match self.std_ind("Nat", 0, &ty, &["Nat.zero", "Nat.succ"]) {
+            Some(nat) => {
+                let n = mk_const0(nat);
+                self.std_typed("Nat.zero", 0, &n, false) && self.std_typed("Nat.succ", 0, &mk_pi(n.clone(), n), false)
+            }
+            None => false,
+        }
+    }
+
+    fn bytes_shape(&self) -> bool {
+        let ty = mk_sort(lsucc(&Level::Zero));
+        let family = mk_pi(ty.clone(), ty.clone());
+        let (Some(list), Some(array), Some(ba)) = (
+            self.std_ind("List", 1, &family, &["List.nil", "List.cons"]),
+            self.std_ind("Array", 1, &family, &["Array.mk"]),
+            self.std_ind("ByteArray", 0, &ty, &["ByteArray.mk"]),
+        ) else {
+            return false;
+        };
+        let (Some(u8t), true) = (self.find("UInt8"), self.std_typed("UInt8", 0, &ty, false)) else {
+            return false;
+        };
+        let z = Rc::new(vec![Level::Zero]);
+        let list_of = |i| mk_app(mk_const(list, z.clone()), mk_bvar(i));
+        let array_of = |a| mk_app(mk_const(array, z.clone()), a);
+        self.std_typed("List.nil", 1, &mk_pi(ty.clone(), list_of(0)), false)
+            && self.std_typed(
+                "List.cons",
+                1,
+                &mk_pi(ty.clone(), mk_pi(mk_bvar(0), mk_pi(list_of(1), list_of(2)))),
+                false,
+            )
+            && self.std_typed("Array.mk", 1, &mk_pi(ty.clone(), mk_pi(list_of(0), array_of(mk_bvar(1)))), false)
+            && self.std_typed("ByteArray.mk", 0, &mk_pi(array_of(mk_const0(u8t)), mk_const0(ba)), false)
+            && self.std_typed("UInt8.ofNat", 0, &mk_pi(mk_const0(self.nat), mk_const0(u8t)), true)
+    }
+
+    fn string_shape(&self) -> bool {
+        let ty = mk_sort(lsucc(&Level::Zero));
+        let (Some(s), Some(ch), Some(valid), Some(list)) = (
+            self.std_ind("String", 0, &ty, &["String.ofByteArray"]),
+            self.find("Char"),
+            self.find("ByteArray.IsValidUTF8"),
+            self.find("List"),
+        ) else {
+            return false;
+        };
+        let st = mk_const0(s);
+        let list_ch = mk_app(mk_const(list, Rc::new(vec![Level::Zero])), mk_const0(ch));
+        let of_bytes = mk_pi(mk_const0(self.byte_array), mk_pi(mk_app(mk_const0(valid), mk_bvar(0)), st.clone()));
+        self.std_typed("Char", 0, &ty, false)
+            && self.std_typed("String.ofByteArray", 0, &of_bytes, false)
+            && self.std_typed("Char.ofNat", 0, &mk_pi(mk_const0(self.nat), mk_const0(ch)), true)
+            && self.std_typed("String.ofList", 0, &mk_pi(list_ch, st), true)
     }
 
     pub fn find(&self, name: &str) -> Option<u32> {
@@ -2487,6 +2610,11 @@ impl<'a> Tc<'a> {
                 if c == NONE {
                     return Err(what.to_string());
                 }
+                self.env.literal_shape(match &e.k {
+                    K::Lit(_) => LIT_NAT,
+                    K::Str(_) => LIT_STR,
+                    _ => LIT_BYTES,
+                })?;
                 if !only {
                     self.may_use(c)?;
                 }

@@ -23,6 +23,10 @@ use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
+// The IR declarations of a program (`lll run`), read with this module's reader.
+#[path = "oleanir.rs"]
+pub mod ir;
+
 // ------------------------------------------------------------------------------------------- files
 
 // The fixed header: "olean", version, flags, Lean's version (33 bytes), githash (40), base address.

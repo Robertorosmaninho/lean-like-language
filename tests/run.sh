@@ -155,5 +155,22 @@ if lib=$(lean --print-libdir 2>/dev/null) && [ -f "$lib/Init/Prelude.olean" ]; t
 else
   echo "skipped: olean Init.Prelude (no Lean toolchain on PATH)"
 fi
+# `lll run`: the programs of tests/run, compiled by Lean 4.37.1, must print what Lean prints (NAME.out: stdout and the
+# exit code, NAME.err: stderr, both from `lean --run NAME.lean a "b c"`). lll then reads the compiled code of Init from the
+# toolchain's .ir files, so this needs that toolchain (on PATH, or LLL_LEAN=path/to/lean).
+lean=${LLL_LEAN:-lean}
+if "$lean" --version 2>/dev/null | grep -q "version 4.37.1"; then
+  lib=$("$lean" --print-libdir)
+  for f in run/*.lean; do
+    n=$(basename "$f" .lean)
+    "$lean" -o "$tmp/$n.olean" "$f" >/dev/null 2>&1 || { echo "FAILED (lean -o): $f"; fail=1; continue; }
+    (cd "$tmp" && LEAN_PATH="$lib:$tmp" "$lll" run "$n.olean" a "b c" >"$tmp/out" 2>"$tmp/err"; echo "exit $?" >>"$tmp/out")
+    cmp -s "$tmp/out" "run/$n.out" || { echo "FAILED (lll run, stdout): $f"; fail=1; }
+    if [ -f "run/$n.err" ]; then want="run/$n.err"; else want=/dev/null; fi
+    cmp -s "$tmp/err" "$want" || { echo "FAILED (lll run, stderr): $f"; fail=1; }
+  done
+else
+  echo "skipped: lll run tests/run/*.lean (no Lean 4.37.1 on PATH or in LLL_LEAN)"
+fi
 [ $fail = 0 ] && echo "all tests passed"
 exit $fail

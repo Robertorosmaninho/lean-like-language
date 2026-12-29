@@ -1,0 +1,5 @@
+{"n":42,"name":"lll","xs":[1,2,"x",null]}
+{"c": -350, "a": [1, 2, {"b": true}]}
+Lean.Elab.Command.elabCommand Lean.Elab.Command 4 3080219984963702498
+f x y
+exit 0

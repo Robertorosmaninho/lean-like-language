@@ -26,6 +26,9 @@ release (`leanchecker`) and by `lll export`:
 | Anthropic's VP ≠ VNP (4.33.1) | 719,880 | 986 s, 10.4 GB | **491 s**, 11.8 GB | 2.0× | |
 | The Lean proof of the Riemann hypothesis, compact edition (4.35.0) | 770,254 | 1,710 s, 11.6 GB | **873 s**, 14.7 GB | 2.0× | |
 
+- **The gap is smaller on Mathlib for Lean 4.38.0-rc1** (838,926 declarations): 656 s of CPU and 6.0 GB for
+  `leanchecker --from-export`, 455 s and 22.7 GB for lll, so 1.4×. Both read the same export through a pipe; one run
+  each, on December 20, 2026.
 - For `Init` and `Std`, `leanchecker --from-export` reads the same export as lll. For the others, Lean's
   `leanchecker --fresh` replays the library from Lean's `.olean` files, and lll checks the same
   environment exported by lean4export through a pipe. lll's time is that of the checker alone.

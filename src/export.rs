@@ -423,6 +423,7 @@ fn kids(r: &Raw) -> Vec<u32> {
 pub(crate) struct Loader {
     pub(crate) names: Vec<String>,
     pub(crate) levels: Vec<Level>,             // universe parameters as Param(name index)
+    params: HashMap<String, u32>,              // that index: the first one used, as a file may repeat a name
     pub(crate) built: Vec<Option<E>>,          // per term line
     deferred: HashMap<usize, Raw>,             // the lines not built yet: they mention a constant declared later
     ulists: HashMap<Vec<u32>, Rc<Vec<Level>>>, // universe lists of constants, shared (most are empty or repeated)
@@ -798,8 +799,8 @@ impl Loader {
                 limax(&self.level(a)?, &self.level(b)?)
             } else {
                 let p = j.num("param")?;
-                self.name(p as usize)?;
-                Level::Param(p as u32)
+                let name = self.name(p as usize)?.to_string();
+                Level::Param(*self.params.entry(name).or_insert(p as u32))
             };
             self.levels.push(l);
             return Ok(());
@@ -934,8 +935,9 @@ impl Loader {
         let mut names = Vec::new();
         let mut ids = Vec::new();
         for n in ns {
-            names.push(self.name(n)?.to_string());
-            ids.push(n as u32);
+            let name = self.name(n)?;
+            ids.push(self.params.get(name).map_or(n as u32, |p| *p));
+            names.push(name.to_string());
         }
         Ok((names, ids))
     }
@@ -1570,6 +1572,7 @@ impl Loader {
         let mut ld = Loader {
             names: vec![String::new()],
             levels: vec![Level::Zero],
+            params: HashMap::new(),
             built: Vec::new(),
             deferred: HashMap::new(),
             ulists: HashMap::new(),

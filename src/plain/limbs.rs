@@ -31,3 +31,18 @@ fn add_long(a: &[u64], b: &[u64]) -> Vec<u64> {
     }
     out
 }
+
+// -1, 0 or 1 as a's number is below, equal to or above b's, for limbs with no zero on top (which a length compares).
+pub fn cmp_limbs(a: &[u64], b: &[u64]) -> i32 {
+    if a.len() != b.len() {
+        return if a.len() < b.len() { -1 } else { 1 };
+    }
+    let mut i = a.len();
+    while i > 0 {
+        i -= 1;
+        if a[i] != b[i] {
+            return if a[i] < b[i] { -1 } else { 1 };
+        }
+    }
+    0
+}

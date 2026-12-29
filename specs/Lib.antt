@@ -3,10 +3,23 @@
 
 -- The definitions that lll's contracts use.
 
-from Prim.Native.Nat use ℕ, ◌+◌, ◌*◌, ◌^◌
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌
+from RattleIntegers.Integer use ℤ, pos, negsuc
+from native.Bool use ltb
+from native.List use length, get_or
+from std.Bool use cond
 from std.List use List, [], ◌∷◌
+from std.Logic use ◌≢◌
 
 -- The number that little-endian base-2⁶⁴ limbs stand for.
 abbrev pub value : List ℕ → ℕ
 value [] = 0
 value (x ∷ rest) = x + 2 ^ 64 * value rest
+
+-- No zero limb on top: then the longer of two such lists stands for the larger number.
+abbrev pub trimmed : List ℕ → Type 0
+trimmed l = 0 < length l → get_or l (length l - 1) 0 ≢ 0
+
+-- -1, 0 or 1 as m is below, equal to or above n.
+abbrev pub compare : ℕ → ℕ → ℤ
+compare m n = cond (ltb m n) (negsuc 0) (cond (ltb n m) (pos 1) (pos 0))

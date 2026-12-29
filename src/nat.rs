@@ -7,7 +7,7 @@
 // Multiplication is schoolbook below `KARATSUBA` limbs and Karatsuba above; division is Knuth's algorithm D
 // (TAOCP vol. 2, 4.3.1). The tests below check them against each other and against the defining identities.
 
-use crate::limbs::add_limbs;
+use crate::limbs::{add_limbs, cmp_limbs};
 use std::rc::Rc;
 
 #[derive(Clone)]
@@ -32,20 +32,6 @@ fn from_limbs(mut v: Vec<u64>) -> Nat {
         1 => Nat::Small(v[0]),
         _ => Nat::Big(Rc::new(v)),
     }
-}
-
-fn cmp_limbs(a: &[u64], b: &[u64]) -> i32 {
-    if a.len() != b.len() {
-        return if a.len() < b.len() { -1 } else { 1 };
-    }
-    let mut i = a.len();
-    while i > 0 {
-        i -= 1;
-        if a[i] != b[i] {
-            return if a[i] < b[i] { -1 } else { 1 };
-        }
-    }
-    0
 }
 
 // a -= b, with a >= b as numbers (b's limbs past a's length are zero).

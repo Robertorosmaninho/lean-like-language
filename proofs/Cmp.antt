@@ -1,0 +1,70 @@
+-- Copyright 2026 Roberto Rosmaninho
+-- SPDX-License-Identifier: Apache-2.0
+
+-- The proofs for `cmp_limbs`: a longer trimmed list, or a larger top differing limb, is a larger number.
+
+from RattleGenerated.Prelude use ThisTarget
+mod Cmp ⦃this_target : ThisTarget⦄ where
+
+from Rattle.lll.crate.needs use
+    limbs-cmp_limbs-loop-i-preserved-goal, limbs-cmp_limbs-returns-then-a-b-goal,
+    limbs-cmp_limbs-returns-then-len-len-goal
+from Rattle.lll.crate.proofs.Limbs use value-drop-elem, value-lt-at, value-lt-longer
+from Rattle.lll.specs use compare, value
+from RattleIntegers.Integer use ℤ, negsuc, pos
+from native.Bool use ltb-eq-false_iff, ltb-eq-true_iff
+from native.List use drop, length
+from Prim.Native.Nat use suc, ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌<◌, ◌≤◌
+from std.Logic use inl, inr
+from std.Path use refl, sym, ◌≡◌
+
+pub compare-lt : (m n : ℕ) → m < n → compare m n ≡ negsuc 0
+compare-lt m n h = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+pub compare-gt : (m n : ℕ) → n < m → compare m n ≡ pos 1
+compare-gt m n h = grind (ltb-eq-true_iff, ltb-eq-false_iff)
+
+pub limbs-cmp_limbs-returns-then-len-len {𝓁} : limbs-cmp_limbs-returns-then-len-len-goal {𝓁}
+limbs-cmp_limbs-returns-then-len-len known ta tb =
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let la = known.len-then-len-len.ensures.value in
+  let lb = known.len-then-len-len-2.ensures.value in
+  elim known.if-len-len-then-len-len.branch [
+    inl way ↦
+      let h : length a < length b = omega (way.if-len-len-then-len-len.is, la, lb) in
+      rw (way.value-is, compare-lt (value a) (value b) (value-lt-longer a b known.ranges.a-items tb h)) refl
+  | inr way ↦
+      let h : length b < length a =
+        omega (way.if-len-len-then-len-len.is, la, lb, known.if-len-len.is, known.len.ensures.value, known.len-2.ensures.value) in
+      rw (way.value-is, compare-gt (value a) (value b) (value-lt-longer b a known.ranges.b-items ta h)) refl ]
+
+pub limbs-cmp_limbs-returns-then-a-b {𝓁} : limbs-cmp_limbs-returns-then-a-b-goal {𝓁}
+limbs-cmp_limbs-returns-then-a-b known ta tb =
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let i = known.i.result in
+  let x = known.element-a.value in
+  let y = known.element-b.value in
+  let e : suc i ≡ known.loop-i.i = omega (known.i.is, known.loop-i-test.is) in
+  let same : value (drop (suc i) a) ≡ value (drop (suc i) b) = rw e (known.loop-i.invariant.2) in
+  elim known.if-a-b-then-a-b.branch [
+    inl way ↦
+      let lt = value-lt-at a b i x y known.ranges.a-items known.element-a.is known.element-b.is way.if-a-b-then-a-b.is same in
+      rw (way.value-is, compare-lt (value a) (value b) lt) refl
+  | inr way ↦
+      let h : y < x = omega (way.if-a-b-then-a-b.is, known.if-a-b.is) in
+      let gt = value-lt-at b a i y x known.ranges.b-items known.element-b.is known.element-a.is h (sym same) in
+      rw (way.value-is, compare-gt (value a) (value b) gt) refl ]
+
+pub limbs-cmp_limbs-loop-i-preserved {𝓁} : limbs-cmp_limbs-loop-i-preserved-goal {𝓁}
+limbs-cmp_limbs-loop-i-preserved known =
+  let I = known.loop-i.invariant in
+  let a = known.args.a.now in
+  let b = known.args.b.now in
+  let i = known.i.result in
+  let e : suc i ≡ known.loop-i.i = omega (known.i.is, known.loop-i-test.is) in
+  let same : value (drop (suc i) a) ≡ value (drop (suc i) b) = rw e (I.2) in
+  let da = value-drop-elem a i known.element-a.value known.element-a.is in
+  let db = value-drop-elem b i known.element-b.value known.element-b.is in
+  (omega (known.i.is, I.0), I.1, omega (da, db, known.if-a-b.is, same))

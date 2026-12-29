@@ -6,10 +6,13 @@
 from RattleGenerated.Prelude use ThisTarget
 mod invariants ⦃this_target : ThisTarget⦄ where
 
-from Rattle.lll.crate.given use limbs-add_long-given
+from Rattle.lll.crate.given use
+    limbs-add_long-given, limbs-cmp_limbs-given
 from Rattle.lll.specs use value
-from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌≤◌
-from native.List use length, take
+from Rattle.lll.crate.proofs.Limbs use Limbs
+from Prim.Native.Nat use ℕ, ◌+◌, ◌-◌, ◌*◌, ◌^◌, ◌%◌, ◌<◌, ◌≤◌
+from native.List use length, take, drop, get_elem?, get_or
+from std.Option use some as Some
 from std.Bool use cond
 from std.Path use ◌≡◌
 
@@ -21,4 +24,13 @@ limbs-add_long = record {
     × (value now.out + cond now.carry 1 0 * 2 ^ (64 * now.i)
        ≡ value (take now.i now.args.a.now) + value (take now.i now.args.b.now));
   loop-i-measure = λ now. length now.args.a - now.i;
+}
+
+-- Comparing from the top: after the limbs from place i up, both numbers agree there.
+abbrev pub limbs-cmp_limbs {𝓁} : limbs-cmp_limbs-given {𝓁, _}
+limbs-cmp_limbs = record {
+  loop-i = λ now.
+    (now.i ≤ length now.args.a.now) × (length now.args.a.now ≡ length now.args.b.now)
+    × (value (drop now.i now.args.a.now) ≡ value (drop now.i now.args.b.now));
+  loop-i-measure = λ now. now.i;
 }

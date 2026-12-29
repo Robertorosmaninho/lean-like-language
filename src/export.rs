@@ -428,6 +428,7 @@ struct Loader {
     deferred: HashMap<usize, Raw>,             // the lines not built yet: they mention a constant declared later
     ulists: HashMap<Vec<u32>, Rc<Vec<Level>>>, // universe lists of constants, shared (most are empty or repeated)
     env: Env,
+    quots: Vec<u32>, // the constants of the quotient already read
     decls: usize,
     trace: bool,
     blocks: Vec<Block>,   // blocks of unsafe or partial definitions still being read
@@ -1151,6 +1152,10 @@ impl Loader {
         if !matches!(c.kind, Kind::Quot(k) if k == kind) || c.lparams != lnames || !expr_eq(&c.ty, &ty) {
             return Err(format!("`{}`: the exported type differs from the kernel's quotient", name));
         }
+        if self.quots.contains(&id) {
+            return Err(format!("`{}` is already declared", name));
+        }
+        self.quots.push(id);
         self.decls += 1;
         Ok(())
     }
@@ -1537,6 +1542,7 @@ fn check_part(
         deferred: HashMap::new(),
         ulists: HashMap::new(),
         env: Env::new(),
+        quots: Vec::new(),
         decls: 0,
         trace: std::env::var("LLL_TRACE").is_ok(),
         blocks: Vec::new(),

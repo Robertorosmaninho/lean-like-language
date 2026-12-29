@@ -21,6 +21,7 @@ Found by `scripts/fuzz.py` (mutants of arena tests):
 
 - `nested-ctor-other-name`: a nested occurrence of a type whose constructor is not named under it (`α.nil` of
   `NList`), which Lean refuses and lll accepted, or crashed on if the name was shorter than the type's.
+- `quot-line-twice`: the line of `Quot.lift` twice, which Lean refuses as it does any repeated declaration.
 - `level-param-repeated-name`: the file declares one name twice, and a universe parameter is used by both numbers.
 
 And `152`/`155`, `ByteArray.getAsNat!` past the end (0), which the kernel computes natively since Lean 4.38.

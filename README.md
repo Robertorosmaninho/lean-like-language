@@ -46,7 +46,7 @@ than checking once:
 
 | Lean's own checker vs lll (same machine, one thread) | `leanchecker` | lll | |
 |---|---:|---:|---:|
-| All of Mathlib | 956 s | **477 s** | 2.0× |
+| All of Mathlib (Lean 4.33.1; [1.4× on 4.38.0-rc1](BENCHMARKS.md#re-checking-real-libraries)) | 956 s | **477 s** | 2.0× |
 | Lean's `Init` + `Std` | 54.9 s | **27.6 s** | 2.0× |
 | Anthropic's VP ≠ VNP | 986 s | **491 s** | 2.0× |
 | The Riemann hypothesis, compact edition | 1,710 s | **873 s** | 2.0× |
@@ -89,8 +89,8 @@ A proof checker is only as good as its "no".
 - **Every rule has a test that must fail.** False theorems, ill-typed terms, tampered exports and the arena's bad
   tests must all be rejected, on every change, by [CI](.github/workflows/ci.yml).
 - **Fuzzed against Lean's own checker.** Over 100,000 mutated exports, each checked by lll and by Lean's
-  `leanchecker`: none that lll accepts and Lean rejects, and every other disagreement is a documented difference
-  by design. Native arithmetic is checked against Python's integers up to 40,000 bits.
+  `leanchecker`. Each one that lll accepted and Lean rejected showed a bug, now fixed; what still differs is
+  documented, by design. Native arithmetic is checked against Python's integers up to 40,000 bits.
 - **A binary proved memory-safe**, end to end, by Rattle.
 
 How all of this is tested, what it found, and what is not proven: **[VERIFICATION.md](VERIFICATION.md)**.

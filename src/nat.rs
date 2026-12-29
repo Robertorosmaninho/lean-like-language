@@ -25,7 +25,7 @@ fn trim(v: &mut Vec<u64>) {
     }
 }
 
-fn from_limbs(mut v: Vec<u64>) -> Nat {
+pub(crate) fn from_limbs(mut v: Vec<u64>) -> Nat {
     trim(&mut v);
     match v.len() {
         0 => Nat::Small(0),
@@ -376,17 +376,17 @@ impl Nat {
         let (a, b) = (self.limbs(), o.limbs());
         // `and` is as long as the shorter operand, `or` and `xor` as the longer
         let n = if op == 0 { a.len().min(b.len()) } else { a.len().max(b.len()) };
+        // over slices, the length known first: no bounds or growth checks in the loops, whatever code is around them
+        let (long, short) = if a.len() >= b.len() { (a, b) } else { (b, a) };
         let mut out = Vec::with_capacity(n);
-        let mut i = 0;
-        while i < n {
-            let x = if i < a.len() { a[i] } else { 0 };
-            let y = if i < b.len() { b[i] } else { 0 };
-            out.push(match op {
-                0 => x & y,
-                1 => x | y,
-                _ => x ^ y,
-            });
-            i += 1;
+        let pairs = short.iter().zip(long);
+        match op {
+            0 => out.extend(pairs.map(|(x, y)| x & y)),
+            1 => out.extend(pairs.map(|(x, y)| x | y)),
+            _ => out.extend(pairs.map(|(x, y)| x ^ y)),
+        }
+        if op != 0 {
+            out.extend_from_slice(&long[short.len()..]);
         }
         from_limbs(out)
     }
@@ -431,13 +431,13 @@ impl Nat {
         if w >= a.len() {
             return Nat::Small(0);
         }
-        let mut out = Vec::with_capacity(a.len() - w);
-        let mut i = w;
-        while i < a.len() {
-            let lo = a[i] >> b;
-            let hi = if b == 0 || i + 1 >= a.len() { 0 } else { a[i + 1] << (64 - b) };
-            out.push(lo | hi);
-            i += 1;
+        let s = &a[w..];
+        let mut out = Vec::with_capacity(s.len());
+        if b == 0 {
+            out.extend_from_slice(s);
+        } else {
+            out.extend(s.windows(2).map(|p| (p[0] >> b) | (p[1] << (64 - b))));
+            out.push(s[s.len() - 1] >> b);
         }
         from_limbs(out)
     }
